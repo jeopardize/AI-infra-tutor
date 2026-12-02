@@ -4,7 +4,7 @@
  * （scripts/update.sh 部署时若检测到 LLM 自动润色的 pending summary，也会自动追加）。
  */
 
-export const APP_VERSION = "1.17.0";
+export const APP_VERSION = "1.18.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -14,6 +14,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.18.0",
+    date: "2026-11-23",
+    items: [
+      "修复 PDF 批注无法输入/保存：编辑批注时滚动（含 iPad 键盘弹出触发的滚动）不再关闭批注气泡",
+      "PDF 画词翻译：选中文字 → 右键/悬浮条新增「翻译」，译文浮层展示（与网页翻译同管线）",
+      "大纲支持多级收起/展开：有子级标题可折叠，点击标题照常跳转",
+      "分屏分隔条拖动 rAF 合帧：缓解拖拽卡死（不再每帧全页重渲染）",
+    ],
+  },
   {
     version: "1.17.0",
     date: "2026-11-23",

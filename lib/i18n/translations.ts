@@ -293,6 +293,8 @@ export interface Dict {
     pdfNoAnnotations: string;
     pdfHighlight: string;
     pdfUnderline: string;
+    pdfTranslate: string;
+    pdfTranslateFailed: string;
     livePreview: string;
     // 网页翻译
     translateBtn: string;
@@ -673,6 +675,8 @@ const zh: Dict = {
     pdfNoAnnotations: "还没有标注。选中 PDF 文字后右键（或长按）选择高亮/下划线。",
     pdfHighlight: "高亮",
     pdfUnderline: "下划线",
+    pdfTranslate: "翻译选中内容",
+    pdfTranslateFailed: "翻译失败",
     livePreview: "实时预览",
     translateBtn: "翻译",
     translating: "翻译中…",
@@ -1069,6 +1073,8 @@ const en: Dict = {
     pdfNoAnnotations: "No annotations yet. Select text, then right-click (or long-press) to highlight/underline.",
     pdfHighlight: "Highlight",
     pdfUnderline: "Underline",
+    pdfTranslate: "Translate selection",
+    pdfTranslateFailed: "Translation failed",
     livePreview: "Live preview",
     translateBtn: "Translate",
     translating: "Translating…",

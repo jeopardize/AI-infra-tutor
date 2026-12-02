@@ -36,6 +36,7 @@ import {
   Pencil,
   PenLine,
   Save,
+  ChevronRight,
   X,
 } from "lucide-react";
 import { useLang, useT } from "@/lib/i18n/context";
@@ -78,6 +79,76 @@ function parseOutline(md: string): OutlineItem[] {
     if (m) items.push({ level: m[1].length, text: m[2], line: i });
   });
   return items;
+}
+
+/** 大纲树节点（反馈：不同级别的大纲可以收起展示） */
+interface OutlineNode {
+  item: OutlineItem;
+  children: OutlineNode[];
+}
+
+/** 扁平标题 → 嵌套树：level 更小的同级/上级作为父节点 */
+function buildOutlineTree(items: OutlineItem[]): OutlineNode[] {
+  const root: OutlineNode[] = [];
+  const stack: OutlineNode[] = [];
+  for (const item of items) {
+    const node: OutlineNode = { item, children: [] };
+    while (stack.length && stack[stack.length - 1].item.level >= item.level) stack.pop();
+    if (stack.length) stack[stack.length - 1].children.push(node);
+    else root.push(node);
+    stack.push(node);
+  }
+  return root;
+}
+
+/** 大纲树行：有子级可收起/展开（默认展开） */
+function OutlineNodeRow({
+  node,
+  flatIdx,
+  onJump,
+}: {
+  node: OutlineNode;
+  flatIdx: Map<number, number>;
+  onJump: (h: OutlineItem, index: number) => void;
+}) {
+  const [open, setOpen] = useState(true);
+  const hasKids = node.children.length > 0;
+  return (
+    <li>
+      <div className="flex items-center min-w-0">
+        {hasKids ? (
+          <button
+            onClick={() => setOpen((v) => !v)}
+            className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 shrink-0"
+            aria-label={open ? "收起" : "展开"}
+          >
+            {open ? (
+              <ChevronDown className="w-3 h-3 text-zinc-400" />
+            ) : (
+              <ChevronRight className="w-3 h-3 text-zinc-400" />
+            )}
+          </button>
+        ) : (
+          <span className="w-4 shrink-0" />
+        )}
+        <button
+          onClick={() => onJump(node.item, flatIdx.get(node.item.line) ?? 0)}
+          className="block text-left text-[0.9rem] leading-snug text-zinc-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 truncate py-0.5"
+          style={{ paddingLeft: (node.item.level - 1) * 12 }}
+          title={node.item.text}
+        >
+          {node.item.text}
+        </button>
+      </div>
+      {hasKids && open && (
+        <ul>
+          {node.children.map((c) => (
+            <OutlineNodeRow key={c.item.line} node={c} flatIdx={flatIdx} onJump={onJump} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
 }
 
 const OUTLINE_HEIGHT_KEY = "doc-drawer-outline-height";
@@ -1204,6 +1275,8 @@ export function DocPane({
       : activeTab.data?.content ?? ""
     : "";
   const outline = parseOutline(outlineSource);
+  const outlineTree = buildOutlineTree(outline);
+  const outlineFlatIdx = new Map<number, number>(outline.map((h, i) => [h.line, i]));
 
   if (!docPath && !tabs.length) {
     return <>{placeholder ?? null}</>;
@@ -1211,7 +1284,7 @@ export function DocPane({
 
   return (
     <div
-      className="h-full flex flex-col bg-white dark:bg-zinc-950"
+      className="h-full flex flex-col relative bg-white dark:bg-zinc-950"
       onDragOver={(e) => {
         // 分屏拖动：接受另一个分屏拖来的标签（反馈：左右拖拽切换）
         if (onForeignDrop && Array.from(e.dataTransfer.types || []).includes(TAB_DRAG_TYPE)) {
@@ -1402,17 +1475,8 @@ export function DocPane({
           {outlineOpen && (
             <>
               <ul className="h-[calc(100%-30px)] overflow-y-auto px-4 pb-2">
-                {outline.map((h, i) => (
-                  <li key={i}>
-                    <button
-                      onClick={() => jumpToHeading(h, i)}
-                      className="block w-full text-left text-[0.9rem] leading-snug text-zinc-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 truncate py-0.5"
-                      style={{ paddingLeft: (h.level - 1) * 14 }}
-                      title={h.text}
-                    >
-                      {h.text}
-                    </button>
-                  </li>
+                {outlineTree.map((n) => (
+                  <OutlineNodeRow key={n.item.line} node={n} flatIdx={outlineFlatIdx} onJump={jumpToHeading} />
                 ))}
               </ul>
               <div

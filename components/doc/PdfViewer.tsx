@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Eraser,
   FileText,
+  Languages,
   List,
   ListTree,
   Loader2,
@@ -468,6 +469,9 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
   } | null>(null);
   /** 右键菜单位置（null=不显示） */
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  /** 画词翻译（反馈：pdf 支持画词翻译）：选中文字 → 翻译结果浮层 */
+  const [transResult, setTransResult] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [translating, setTranslating] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const pageEls = useRef<Record<number, HTMLDivElement | null>>({});
@@ -791,6 +795,28 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
   const deleteAnnotation = (id: string) =>
     updateAnns((annsRef.current ?? []).filter((a) => a.id !== id));
 
+  /** 画词翻译：选中文字 → /api/translate（与网页翻译同管线），结果浮层展示 */
+  async function translateSelection(x: number, y: number) {
+    if (!pending?.quote || translating) return;
+    setTranslating(true);
+    try {
+      const r = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: pending.quote, target: lang === "zh" ? "en" : "zh" }),
+      });
+      const j = (await r.json()) as { text?: string; error?: string };
+      if (!r.ok || !j.text) throw new Error(j.error ?? r.statusText);
+      setMenu(null);
+      setTransResult({ x, y, text: j.text });
+    } catch {
+      setMenu(null);
+      setTransResult({ x, y, text: t.docDrawer.pdfTranslateFailed });
+    } finally {
+      setTranslating(false);
+    }
+  }
+
   /** 目录条目 → 页码（dest 可能是命名串或 [ref] 数组；带缓存） */
   async function outlineTargetPage(dest: unknown): Promise<number | null> {
     if (dest == null) return null;
@@ -921,7 +947,14 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
 
       {/* 页面滚动区 */}
       <div ref={scrollRef} className="flex-1 overflow-auto min-h-0 bg-zinc-100 dark:bg-zinc-900"
-        onScroll={() => { setPop(null); setMenu(null); setPending(null); }}>
+        onScroll={() => {
+          setMenu(null);
+          setPending(null);
+          setTransResult(null);
+          // 正在编辑批注输入框时不关闭气泡：iPad 上聚焦输入框会触发容器滚动，
+          // 一律关闭会导致批注无法输入、无法保存（反馈：高亮后批注无法保存）
+          setPop((p) => (p && document.activeElement instanceof HTMLTextAreaElement ? p : null));
+        }}>
         <div className="py-3 flex flex-col" style={{ width: width * zoom + 24, margin: "0 auto", maxWidth: "none" }}>
           {Array.from({ length: numPages }, (_, i) => (
             <div
@@ -991,6 +1024,14 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
             {t.docDrawer.pdfUnderline}
           </button>
           <button
+            onClick={() => translateSelection(menu!.x, menu!.y)}
+            disabled={translating}
+            className="w-full text-left px-3 py-2 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 disabled:opacity-50"
+          >
+            {translating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Languages className="w-3.5 h-3.5 text-violet-500" />}
+            {t.docDrawer.pdfTranslate}
+          </button>
+          <button
             onClick={() => {
               window.getSelection()?.removeAllRanges();
               setPending(null);
@@ -1022,6 +1063,14 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
             {t.docDrawer.pdfUnderline}
           </button>
           <button
+            onClick={() => translateSelection(window.innerWidth / 2 - 100, window.innerHeight / 2 - 60)}
+            disabled={translating}
+            title={t.docDrawer.pdfTranslate}
+            className="px-2 py-1 rounded-full hover:bg-zinc-700 shrink-0"
+          >
+            {translating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Languages className="w-3.5 h-3.5" />}
+          </button>
+          <button
             onClick={() => {
               window.getSelection()?.removeAllRanges();
               setPending(null);
@@ -1031,6 +1080,31 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* 画词翻译结果浮层 */}
+      {transResult && (
+        <div
+          className="fixed z-[60] w-72 max-w-[80vw] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-2.5 text-xs"
+          style={{
+            left: Math.min(transResult.x, (typeof window !== "undefined" ? window.innerWidth : 800) - 320),
+            top: Math.min(transResult.y, (typeof window !== "undefined" ? window.innerHeight : 600) - 180),
+          } as CSSProperties}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center gap-1 mb-1 text-zinc-400">
+            <Languages className="w-3.5 h-3.5 text-violet-500" />
+            <span>{t.docDrawer.pdfTranslate}</span>
+            <button
+              onClick={() => setTransResult(null)}
+              className="ml-auto p-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              title={t.common.close}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="whitespace-pre-wrap break-words text-zinc-700 dark:text-zinc-200">{transResult.text}</div>
         </div>
       )}
 

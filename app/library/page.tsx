@@ -234,13 +234,23 @@ export default function LibraryPage() {
     const boxLeft = box.getBoundingClientRect().left;
     const boxW = box.clientWidth;
     let lastW = (splitRatio / 100) * boxW;
+    // rAF 合帧：pointermove 高频 setSplitRatio 会全页重渲染（PDF 画布跟着重绘）造成拖拽卡死
+    let raf = 0;
+    function apply() {
+      raf = 0;
+      setSplitRatio(Math.round((lastW / boxW) * 100));
+    }
     function onMove(ev: globalThis.PointerEvent) {
       lastW = Math.min(boxW * 0.8, Math.max(boxW * 0.2, ev.clientX - boxLeft));
-      setSplitRatio(Math.round((lastW / boxW) * 100));
+      if (!raf) raf = requestAnimationFrame(apply);
     }
     function onUp() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       setSplitRatio((r) => {
         localStorage.setItem(SPLIT_RATIO_KEY, String(r));
         return r;
