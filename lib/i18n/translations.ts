@@ -212,6 +212,11 @@ export interface Dict {
     newDir: string;
     notPreviewable: string;
     clickToOpen: string;
+    searchPlaceholder: string;
+    searching: string;
+    searchEmpty: string;
+    pdfIndexing: (p: string) => string;
+    pdfIndexingMore: string;
     refreshShortcutKey: string;
     refreshShortcutHint: string;
     // URL 导入 PDF
@@ -295,6 +300,14 @@ export interface Dict {
     pdfUnderline: string;
     pdfTranslate: string;
     pdfTranslateFailed: string;
+    pdfFind: string;
+    pdfFindPlaceholder: string;
+    pdfFindNone: string;
+    pdfFindIndexing: (p: string) => string;
+    pdfFindPrev: string;
+    pdfFindNext: string;
+    mdFind: string;
+    mdFindPlaceholder: string;
     livePreview: string;
     // 网页翻译
     translateBtn: string;
@@ -598,6 +611,11 @@ const zh: Dict = {
     newDir: "新建子文件夹",
     notPreviewable: "暂不支持预览此类型",
     clickToOpen: "点击查看/编辑",
+    searchPlaceholder: "搜索笔记与 PDF 全文…",
+    searching: "搜索中…",
+    searchEmpty: "无匹配结果",
+    pdfIndexing: (p) => `PDF 全文索引中 ${p}（首次搜索会先建索引）`,
+    pdfIndexingMore: "其余 PDF 正在建立索引，结果会自动补全…",
     refreshShortcutKey: "Ctrl + R",
     refreshShortcutHint: "刷新笔记列表（Ctrl/Cmd + R）",
     importUrlBtn: "URL 导入",
@@ -677,6 +695,14 @@ const zh: Dict = {
     pdfUnderline: "下划线",
     pdfTranslate: "翻译选中内容",
     pdfTranslateFailed: "翻译失败",
+    pdfFind: "文档内搜索",
+    pdfFindPlaceholder: "在本文档中搜索…",
+    pdfFindNone: "无匹配",
+    pdfFindIndexing: (p) => `建立索引 ${p}`,
+    pdfFindPrev: "上一个（Shift+Enter）",
+    pdfFindNext: "下一个（Enter）",
+    mdFind: "搜索",
+    mdFindPlaceholder: "在当前笔记中搜索…",
     livePreview: "实时预览",
     translateBtn: "翻译",
     translating: "翻译中…",
@@ -995,6 +1021,11 @@ const en: Dict = {
     newDir: "New subfolder",
     notPreviewable: "Preview not supported for this file type",
     clickToOpen: "Click to view/edit",
+    searchPlaceholder: "Search notes & PDF full text…",
+    searching: "Searching…",
+    searchEmpty: "No matches",
+    pdfIndexing: (p) => `Indexing PDF full text ${p} (first search builds the index)`,
+    pdfIndexingMore: "Indexing remaining PDFs; results will appear automatically…",
     refreshShortcutKey: "Ctrl/Cmd + R",
     refreshShortcutHint: "Refresh notes list (Ctrl/Cmd + R)",
     importUrlBtn: "Import URL",
@@ -1075,6 +1106,14 @@ const en: Dict = {
     pdfUnderline: "Underline",
     pdfTranslate: "Translate selection",
     pdfTranslateFailed: "Translation failed",
+    pdfFind: "Find in document",
+    pdfFindPlaceholder: "Search in this document…",
+    pdfFindNone: "No matches",
+    pdfFindIndexing: (p) => `Indexing ${p}`,
+    pdfFindPrev: "Previous (Shift+Enter)",
+    pdfFindNext: "Next (Enter)",
+    mdFind: "Find",
+    mdFindPlaceholder: "Search in this note…",
     livePreview: "Live preview",
     translateBtn: "Translate",
     translating: "Translating…",

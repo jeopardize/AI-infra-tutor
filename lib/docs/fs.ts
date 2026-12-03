@@ -34,7 +34,7 @@ export interface DocNode {
   children?: DocNode[];
 }
 
-const IGNORE = new Set([".git", ".DS_Store", "node_modules", ".obsidian", ".annotations"]);
+const IGNORE = new Set([".git", ".DS_Store", "node_modules", ".obsidian", ".annotations", ".search-index"]);
 
 export async function scanLibrary(rootOverride?: string): Promise<DocNode | null> {
   const root = rootOverride ?? libraryRoot();

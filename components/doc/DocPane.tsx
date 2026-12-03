@@ -36,6 +36,7 @@ import {
   Pencil,
   PenLine,
   Save,
+  Search,
   ChevronRight,
   X,
 } from "lucide-react";
@@ -68,6 +69,13 @@ interface OutlineItem {
   line: number;
 }
 
+/** md 文档内搜索：一个匹配 = 源码偏移 + 所在行（1 起） */
+interface MdFindMatch {
+  start: number;
+  end: number;
+  line: number;
+}
+
 /** 从 markdown 源码提取标题大纲（跳过代码块内的 # 行） */
 function parseOutline(md: string): OutlineItem[] {
   const items: OutlineItem[] = [];
@@ -85,6 +93,58 @@ function parseOutline(md: string): OutlineItem[] {
 interface OutlineNode {
   item: OutlineItem;
   children: OutlineNode[];
+}
+
+/** 预览里的搜索高亮：CSS Custom Highlight API（Range 高亮，不动 React 管理的 DOM）。
+ *  返回 { 命中数, 当前匹配的 Range }；不支持该 API 时返回 null（跳转仍可用，只是无高亮）。 */
+function applyMdFindHighlights(
+  root: HTMLElement,
+  q: string,
+  currentIdx: number,
+): { count: number; current: Range | null } | null {
+  const hl = (CSS as unknown as { highlights?: Map<string, Highlight> }).highlights;
+  if (!hl) return null;
+  hl.delete("doc-find");
+  hl.delete("doc-find-current");
+  const needle = q.toLowerCase();
+  if (!needle) return { count: 0, current: null };
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(n) {
+      const p = n.parentElement;
+      if (!p || p.closest("script,style")) return NodeFilter.FILTER_REJECT;
+      const v = n.nodeValue ?? "";
+      return v.toLowerCase().includes(needle) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    },
+  });
+  const ranges: Range[] = [];
+  let current: Range | null = null;
+  let ord = 0;
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    const v = node.nodeValue ?? "";
+    const lower = v.toLowerCase();
+    let at = lower.indexOf(needle);
+    while (at !== -1) {
+      const r = new Range();
+      r.setStart(node, at);
+      r.setEnd(node, at + needle.length);
+      if (ord === currentIdx) current = r;
+      ranges.push(r);
+      ord++;
+      at = lower.indexOf(needle, at + needle.length);
+    }
+  }
+  if (ranges.length) hl.set("doc-find", new Highlight(...ranges));
+  if (current) hl.set("doc-find-current", new Highlight(current));
+  return { count: ranges.length, current };
+}
+
+/** 清掉预览搜索高亮 */
+function clearMdFindHighlights() {
+  const hl = (CSS as unknown as { highlights?: Map<string, Highlight> }).highlights;
+  if (!hl) return;
+  hl.delete("doc-find");
+  hl.delete("doc-find-current");
 }
 
 /** 扁平标题 → 嵌套树：level 更小的同级/上级作为父节点 */
@@ -487,8 +547,18 @@ export function DocPane({
   const t = useT();
   const { lang } = useLang();
   const draftRef = useRef<HTMLTextAreaElement>(null);
-  /** 实时预览容器（编辑器点击 → 预览同步滚动到对应位置，反馈：来回翻找很耗时间） */
+  /** 实时预览容器（编辑器点击 → 预览同步滚动到对应位置，反馈：来回翻找很耗时间）。
+   *  预览模式（只读）下也指向激活标签的预览容器：文档内搜索/全局跳转都要滚它 */
   const previewRef = useRef<HTMLDivElement>(null);
+
+  /* ---------- 文档内搜索（md，反馈：当前文档内部搜索） ---------- */
+  const [mdFindOpen, setMdfindOpen] = useState(false);
+  const [mdFindQ, setMdfindQ] = useState("");
+  const [mdFindMatches, setMdfindMatches] = useState<MdFindMatch[]>([]);
+  const [mdFindIdx, setMdfindIdx] = useState(0);
+  const mdFindInputRef = useRef<HTMLInputElement>(null);
+  /** 全局搜索跳转待办（笔记库搜索点击结果 → 文档加载完成后执行） */
+  const pendingJumpRef = useRef<{ path: string; line: number } | null>(null);
   /** 键盘编辑（Enter 续写/Tab 缩进）后的光标位置：等 draft 重渲染后统一生效（比 rAF 可靠，避免光标跳到文档末尾）。
    *  scrollTop：值替换会让 textarea 滚动复位，需要带回原滚动位置（反馈：红/蓝笔输入时视图跳动） */
   const pendingCaretRef = useRef<{ pos: number; sel: number; scrollTop?: number } | null>(null);
@@ -587,6 +657,150 @@ export function DocPane({
     if (!ta) return;
     scrollPreviewToLine(ta.value.slice(0, ta.selectionStart).split("\n").length);
   }, [scrollPreviewToLine]);
+
+  /* ---------- 文档内搜索（md）与全局搜索跳转 ---------- */
+  const activeIsMd = !!activeTab?.data && !activeTab.pdf && !activeTab.image;
+  const mdFindSource =
+    activeIsMd && activeTab?.data
+      ? activeTab.mode === "edit"
+        ? activeTab.draft
+        : activeTab.transView
+          ? activeTab.translated ?? ""
+          : activeTab.data.content
+      : "";
+
+  /** 跳到第 i 个匹配：编辑器模式选中并滚编辑器（预览联动）；预览模式滚当前高亮 */
+  function gotoMdMatchFromList(matches: MdFindMatch[], i: number) {
+    if (!matches.length) return;
+    const idx = ((i % matches.length) + matches.length) % matches.length;
+    setMdfindIdx(idx);
+    const m = matches[idx];
+    const ta = draftRef.current;
+    if (ta) {
+      ta.focus({ preventScroll: true });
+      try {
+        ta.setSelectionRange(m.start, m.end);
+      } catch {
+        /* ignore */
+      }
+      const top = measureTextareaLineTop(ta, m.line - 1);
+      ta.scrollTop = Math.max(0, top - ta.clientHeight / 3);
+      // 实时预览开启时联动（反馈：编辑位置要同步跳转）
+      if (livePreviewRef.current) scrollPreviewToLine(m.line);
+    } else {
+      // 预览模式：先按行滚到对应块；随后高亮生效后（见下方 effect）再把当前匹配滚到视口上 1/3
+      scrollPreviewToLine(m.line);
+    }
+  }
+
+  /* 输入变化：清旧高亮，防抖后重算匹配并跳第一个 */
+  useEffect(() => {
+    if (!mdFindOpen) return;
+    clearMdFindHighlights();
+    if (!mdFindQ.trim() || !mdFindSource) {
+      setMdfindMatches([]);
+      setMdfindIdx(0);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      // 行起点索引（二分求行号，避免每个匹配全文 split 的 O(n²)）
+      const lineStarts = [0];
+      for (let i = 0; i < mdFindSource.length; i++) {
+        if (mdFindSource.charCodeAt(i) === 10) lineStarts.push(i + 1);
+      }
+      const lower = mdFindSource.toLowerCase();
+      const needle = mdFindQ.toLowerCase();
+      const out: MdFindMatch[] = [];
+      let at = lower.indexOf(needle);
+      while (at !== -1 && out.length < 500) {
+        let lo = 0;
+        let hi = lineStarts.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (lineStarts[mid] <= at) lo = mid;
+          else hi = mid - 1;
+        }
+        out.push({ start: at, end: at + needle.length, line: lo + 1 });
+        at = lower.indexOf(needle, at + needle.length);
+      }
+      if (cancelled) return;
+      setMdfindMatches(out);
+      gotoMdMatchFromList(out, 0);
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mdFindQ, mdFindOpen, mdFindSource]);
+
+  /* 预览渲染完成后贴搜索高亮（预览模式下顺带把当前匹配滚到视口上 1/3） */
+  useEffect(() => {
+    if (!mdFindOpen || !mdFindQ.trim()) return;
+    const root = previewRef.current;
+    if (!root) return;
+    const r = applyMdFindHighlights(root, mdFindQ, mdFindIdx);
+    if (r?.current && !draftRef.current) {
+      root.scrollTop += r.current.getBoundingClientRect().top - root.getBoundingClientRect().top - root.clientHeight / 3;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mdFindOpen, mdFindQ, mdFindIdx, mdFindMatches, mdFindSource]);
+
+  /* 关闭/清词时移除高亮 */
+  useEffect(() => {
+    if (!mdFindOpen || !mdFindQ.trim()) clearMdFindHighlights();
+  }, [mdFindOpen, mdFindQ]);
+
+  /* Ctrl/Cmd+F 打开（md 标签；PDF 标签由 PdfViewer 自己 capture 抢先处理） */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || (e.key !== "f" && e.key !== "F")) return;
+      const tb = activeTabRef.current;
+      if (!tb?.data || tb.pdf || tb.image) return;
+      e.preventDefault();
+      setMdfindOpen(true);
+      setTimeout(() => {
+        mdFindInputRef.current?.focus();
+        mdFindInputRef.current?.select();
+      }, 50);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  /* 全局搜索跳转（笔记库搜索点击结果）：文档就绪后滚到对应行 */
+  useEffect(() => {
+    const onJump = (e: Event) => {
+      const d = (e as CustomEvent).detail as { path?: string; line?: number; page?: number } | null;
+      if (!d?.path || typeof d.line !== "number" || d.page !== undefined) return; // pdf 跳页归 PdfViewer
+      pendingJumpRef.current = { path: d.path, line: d.line };
+      runPendingJump();
+    };
+    window.addEventListener("doc-find-jump", onJump);
+    return () => window.removeEventListener("doc-find-jump", onJump);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** 执行待跳转：目标标签已加载就滚动定位；未加载则等待（每次渲染后重试） */
+  function runPendingJump() {
+    const pj = pendingJumpRef.current;
+    if (!pj) return;
+    const tb = tabsRef.current.find((x) => x.path === pj.path);
+    if (!tb || tb.loading || !tb.data) return;
+    pendingJumpRef.current = null;
+    if (tb.mode === "edit") {
+      jumpToEditLine(pj.line);
+      if (livePreviewRef.current) scrollPreviewToLine(pj.line);
+    } else {
+      scrollPreviewToLine(pj.line);
+    }
+  }
+
+  useEffect(() => {
+    runPendingJump();
+  });
 
   /** 把 lightbox 中选定的宽度写回 markdown：![alt](src) → ![alt](src "W")
    *  （反馈：插入的图片显示过大，希望可调大小） */
@@ -689,6 +903,14 @@ export function DocPane({
   // 编辑模式实时预览（反馈：编辑时插入的图片要立即可见）
   const [livePreview, setLivePreview] = useState(true);
   const [previewDraft, setPreviewDraft] = useState("");
+
+  /* 跳转/搜索逻辑用的镜像 ref（事件监听器与 effects 需要读取最新值而不重挂） */
+  const activeTabRef = useRef(activeTab);
+  const tabsRef = useRef(tabs);
+  const livePreviewRef = useRef(livePreview);
+  activeTabRef.current = activeTab;
+  tabsRef.current = tabs;
+  livePreviewRef.current = livePreview;
 
   useEffect(() => {
     const timer = setTimeout(() => setPreviewDraft(activeTab?.draft ?? ""), 300);
@@ -1311,6 +1533,61 @@ export function DocPane({
       {paneDropActive && (
         <div className="absolute inset-0 z-40 bg-blue-500/10 ring-2 ring-inset ring-blue-500 pointer-events-none" />
       )}
+
+      {/* md 文档内搜索栏（反馈：当前文档内部搜索）；Ctrl/Cmd+F 同效 */}
+      {mdFindOpen && activeIsMd && (
+        <div className="absolute right-3 top-14 z-50 flex items-center gap-1 bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg shadow-lg px-2 py-1.5">
+          <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <input
+            ref={mdFindInputRef}
+            value={mdFindQ}
+            onChange={(e) => setMdfindQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (mdFindMatches.length) gotoMdMatchFromList(mdFindMatches, e.shiftKey ? mdFindIdx - 1 : mdFindIdx + 1);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setMdfindOpen(false);
+                setMdfindQ("");
+              }
+            }}
+            placeholder={t.docDrawer.mdFindPlaceholder}
+            className="w-40 sm:w-56 text-xs bg-transparent outline-none"
+          />
+          {mdFindQ.trim() ? (
+            <span className="text-[10px] text-zinc-500 tabular-nums shrink-0">
+              {mdFindMatches.length ? `${mdFindIdx + 1}/${mdFindMatches.length}` : t.docDrawer.pdfFindNone}
+            </span>
+          ) : null}
+          <button
+            onClick={() => mdFindMatches.length && gotoMdMatchFromList(mdFindMatches, mdFindIdx - 1)}
+            disabled={!mdFindMatches.length}
+            className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30"
+            title={t.docDrawer.pdfFindPrev}
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => mdFindMatches.length && gotoMdMatchFromList(mdFindMatches, mdFindIdx + 1)}
+            disabled={!mdFindMatches.length}
+            className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30"
+            title={t.docDrawer.pdfFindNext}
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => {
+              setMdfindOpen(false);
+              setMdfindQ("");
+            }}
+            className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            title={t.common.close}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <header className="flex items-center justify-between gap-2 px-4 h-12 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
         <div className="min-w-0 flex-1">
           <div className="text-xs text-zinc-500 truncate">
@@ -1327,6 +1604,16 @@ export function DocPane({
         {/* 模式切换 / 保存 */}
         {activeTab?.data && (
           <div className="flex items-center gap-1">
+            {/* 文档内搜索（反馈：当前文档内部搜索；PDF 标签由查看器工具条提供） */}
+            {activeIsMd && (
+              <button
+                onClick={() => setMdfindOpen((v) => !v)}
+                title={t.docDrawer.mdFind}
+                className={"px-2.5 py-1 text-xs rounded-md border flex items-center gap-1 " + (mdFindOpen ? "border-blue-500 text-blue-600 bg-blue-50 dark:bg-blue-950/40" : "border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+              >
+                <Search className="w-3.5 h-3.5" /> {t.docDrawer.mdFind}
+              </button>
+            )}
             {activeTab.mode === "edit" ? (
               <>
                 <button
@@ -1567,6 +1854,7 @@ export function DocPane({
             <div
               key={tb.path}
               data-mdtab={tb.path}
+              ref={tb.path === activePath ? previewRef : undefined}
               className={
                 "absolute inset-0 overflow-y-auto " +
                 (tb.path === activePath

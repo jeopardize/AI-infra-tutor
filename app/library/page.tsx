@@ -17,6 +17,7 @@ import {
   Loader2,
   Pencil,
   PanelLeft,
+  Search,
   Plus,
   RefreshCw,
   Columns2,
@@ -41,6 +42,25 @@ interface TreeResp {
   tree: DocNode;
   error?: string;
   hint?: string;
+}
+
+/** /api/search 命中（lib/docs/search.ts SearchHit） */
+interface LibSearchHit {
+  path: string;
+  name: string;
+  dir: string;
+  kind: "md" | "pdf";
+  /** md：行号；pdf：页码 */
+  loc: number;
+  snippet: string;
+  matchStart: number;
+  matchLen: number;
+}
+
+interface LibSearchResp {
+  md: LibSearchHit[];
+  pdf: LibSearchHit[];
+  unindexed: string[];
 }
 
 /** /api/docs/repos 列表项 */
@@ -134,6 +154,93 @@ export default function LibraryPage() {
   /** 已做过会话快照恢复的仓库（每个仓库只恢复一次） */
   const restoredRepoRef = useRef<string | null>(null);
 
+  // ---------- 全库搜索（反馈：笔记库内部搜索——md + PDF 全文，结果可点击跳转） ----------
+  const [libSearchQ, setLibSearchQ] = useState("");
+  const [libSearching, setLibSearching] = useState(false);
+  const [libResults, setLibResults] = useState<LibSearchResp | null>(null);
+  /** PDF 文字层后台建索引进度（首次搜索逐个提取，完成后结果自动补全） */
+  const [pdfIndexProg, setPdfIndexProg] = useState<string | null>(null);
+  const libSearchSeqRef = useRef(0);
+  const libSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  async function runLibSearch(q: string) {
+    const seq = ++libSearchSeqRef.current;
+    if (q.trim().length < 2) {
+      setLibResults(null);
+      setLibSearching(false);
+      setPdfIndexProg(null);
+      return;
+    }
+    setLibSearching(true);
+    try {
+      const r = await fetch("/api/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ q, repo: repoId ?? undefined }),
+      });
+      const j = (await r.json()) as LibSearchResp;
+      if (seq !== libSearchSeqRef.current) return;
+      setLibResults({ md: j.md ?? [], pdf: j.pdf ?? [], unindexed: j.unindexed ?? [] });
+      if (j.unindexed?.length) void indexPdfsInBackground(j.unindexed, q, seq);
+    } catch {
+      if (seq === libSearchSeqRef.current) setLibResults({ md: [], pdf: [], unindexed: [] });
+    } finally {
+      if (seq === libSearchSeqRef.current) setLibSearching(false);
+    }
+  }
+
+  /** 后台逐个提取 PDF 文字层（每次请求只处理一个文件，服务端缓存后后续搜索即时返回） */
+  async function indexPdfsInBackground(paths: string[], q: string, seq: number) {
+    setPdfIndexProg(`0/${paths.length}`);
+    let done = 0;
+    for (const p of paths) {
+      if (seq !== libSearchSeqRef.current) {
+        setPdfIndexProg(null);
+        return;
+      }
+      try {
+        await fetch("/api/search/index", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: p, repo: repoId ?? undefined }),
+        });
+      } catch {
+        /* 单个失败继续下一个 */
+      }
+      done++;
+      if (seq === libSearchSeqRef.current) setPdfIndexProg(`${done}/${paths.length}`);
+      // 每建好一个就补一次结果（服务端走缓存，很快）
+      try {
+        const r = await fetch("/api/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ q, repo: repoId ?? undefined }),
+        });
+        const j = (await r.json()) as LibSearchResp;
+        if (seq === libSearchSeqRef.current) {
+          setLibResults({ md: j.md ?? [], pdf: j.pdf ?? [], unindexed: j.unindexed ?? [] });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    if (seq === libSearchSeqRef.current) setPdfIndexProg(null);
+  }
+
+  /** 点击搜索结果：打开文件并跳到对应位置（md → 行，PDF → 页） */
+  function openSearchTarget(p: string, hit?: LibSearchHit) {
+    if (splitOpen && focused !== "left") setRightPath(p);
+    else setOpenPath(p);
+    if (window.innerWidth < 640) setTreeOpen(false);
+    if (hit) {
+      const detail = hit.kind === "pdf" ? { path: p, page: hit.loc } : { path: p, line: hit.loc };
+      window.dispatchEvent(new CustomEvent("doc-find-jump", { detail }));
+      // 标签/查看器可能尚未挂载或文档还在加载：延迟补发（就绪后执行，重复无害）
+      setTimeout(() => window.dispatchEvent(new CustomEvent("doc-find-jump", { detail })), 600);
+      setTimeout(() => window.dispatchEvent(new CustomEvent("doc-find-jump", { detail })), 1600);
+    }
+  }
+
   /** 另一栏拖来一个标签 → 本栏打开 + 源栏静默移除（未保存提示确认） */
   const adoptInto = useCallback(
     (pane: "left" | "right") => (path: string) => {
@@ -182,6 +289,15 @@ export default function LibraryPage() {
       else if (saved) localStorage.removeItem(REPO_KEY);
     });
   }, [refreshRepos]);
+
+  /* 切仓库：清掉搜索状态（结果属于上一个仓库） */
+  useEffect(() => {
+    libSearchSeqRef.current++;
+    setLibSearchQ("");
+    setLibResults(null);
+    setPdfIndexProg(null);
+    setLibSearching(false);
+  }, [repoId]);
 
   /** 选定仓库后（每个仓库只做一次）恢复上次离开时的打开状态 */
   useEffect(() => {
@@ -893,6 +1009,45 @@ export default function LibraryPage() {
                 <div className="text-xs text-zinc-500 mt-1">{t.library.setEnvHint}</div>
               </div>
             )}
+            {/* 全库搜索框（反馈：笔记库内部搜索——结果含片段+文件名，点击跳转对应位置） */}
+            <div className="px-2.5 pt-2">
+              <div className="flex items-center gap-1.5 border border-zinc-300 dark:border-zinc-700 rounded-md px-2 py-1 bg-white dark:bg-zinc-900">
+                <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <input
+                  value={libSearchQ}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setLibSearchQ(v);
+                    if (libSearchTimerRef.current) clearTimeout(libSearchTimerRef.current);
+                    libSearchTimerRef.current = setTimeout(() => runLibSearch(v), 400);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setLibSearchQ("");
+                      runLibSearch("");
+                    }
+                  }}
+                  placeholder={t.library.searchPlaceholder}
+                  className="flex-1 min-w-0 text-xs bg-transparent outline-none"
+                />
+                {libSearchQ && (
+                  <button
+                    onClick={() => {
+                      setLibSearchQ("");
+                      runLibSearch("");
+                    }}
+                    className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              {pdfIndexProg && (
+                <div className="text-[10px] text-zinc-400 px-1 pt-1 flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" /> {t.library.pdfIndexing(pdfIndexProg)}
+                </div>
+              )}
+            </div>
             {data?.root && (
               <div className="flex items-center gap-1 text-[10px] text-zinc-400 font-mono px-3 pt-2 pb-1">
                 <span className="truncate flex-1" title={data.root}>{data.root}</span>
@@ -905,7 +1060,67 @@ export default function LibraryPage() {
                 </button>
               </div>
             )}
-            {data?.tree && (
+            {libSearchQ.trim().length >= 2 ? (
+              <div className="px-1.5 pb-3">
+                {libSearching && !libResults ? (
+                  <div className="text-zinc-500 flex items-center gap-2 p-3 text-sm">
+                    <Loader2 className="w-4 h-4 animate-spin" /> {t.library.searching}
+                  </div>
+                ) : null}
+                {libResults &&
+                  (() => {
+                    const all = [...libResults.md, ...libResults.pdf];
+                    if (!all.length && !pdfIndexProg) {
+                      return (
+                        <div className="text-zinc-400 text-sm p-3 italic">{t.library.searchEmpty}</div>
+                      );
+                    }
+                    let lastPath = "";
+                    return all.map((h, i) => {
+                      const newFile = h.path !== lastPath;
+                      lastPath = h.path;
+                      return (
+                        <div key={`${h.path}-${h.loc}-${i}`}>
+                          {newFile && (
+                            <div className="flex items-baseline gap-1.5 px-1.5 pt-2 pb-0.5">
+                              <FileText className="w-3 h-3 text-zinc-400 shrink-0 self-center" />
+                              <button
+                                onClick={() => openSearchTarget(h.path)}
+                                className="text-xs font-medium text-zinc-800 dark:text-zinc-100 hover:text-blue-600 truncate"
+                                title={h.path}
+                              >
+                                {h.name}
+                              </button>
+                              {h.kind === "pdf" && (
+                                <span className="text-[9px] px-1 rounded bg-zinc-200 dark:bg-zinc-700 text-zinc-500 shrink-0">PDF</span>
+                              )}
+                              <span className="text-[10px] text-zinc-400 truncate flex-1">{h.dir}</span>
+                              <span className="text-[10px] text-zinc-400 shrink-0 tabular-nums">
+                                {h.kind === "pdf" ? `p${h.loc}` : `L${h.loc}`}
+                              </span>
+                            </div>
+                          )}
+                          <button
+                            onClick={() => openSearchTarget(h.path, h)}
+                            className="w-full text-left px-1.5 pl-6 py-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs"
+                          >
+                            <span className="text-zinc-600 dark:text-zinc-300 break-all">
+                              {h.snippet.slice(0, h.matchStart)}
+                              <mark className="bg-yellow-300/70 dark:bg-yellow-500/40 rounded-sm text-zinc-900 dark:text-zinc-100">
+                                {h.snippet.slice(h.matchStart, Math.min(h.snippet.length, h.matchStart + h.matchLen))}
+                              </mark>
+                              {h.snippet.slice(h.matchStart + h.matchLen)}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    });
+                  })()}
+                {libResults && pdfIndexProg && (
+                  <div className="text-[10px] text-zinc-400 px-1.5 pt-1 italic">{t.library.pdfIndexingMore}</div>
+                )}
+              </div>
+            ) : data?.tree ? (
               <div
                 className="px-1.5 pb-3 min-h-[60%]"
                 onDragOver={(e) => {
@@ -945,7 +1160,7 @@ export default function LibraryPage() {
                   }}
                 />
               </div>
-            )}
+            ) : null}
             {/* 右缘分隔条：拖动调整目录宽度 */}
             <div
               onPointerDown={startTreeResize}

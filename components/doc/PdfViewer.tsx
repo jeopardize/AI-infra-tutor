@@ -8,14 +8,17 @@ import {
   type CSSProperties,
 } from "react";
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eraser,
   FileText,
   Languages,
   List,
   ListTree,
   Loader2,
+  Search,
   Save,
   X,
   ZoomIn,
@@ -91,6 +94,23 @@ function colorAlpha(hex: string, alpha: number): string {
   const g = parseInt(hex.slice(3, 5), 16);
   const b = parseInt(hex.slice(5, 7), 16);
   return `rgba(${r},${g},${b},${alpha})`;
+}
+
+/** 文档内搜索：一个匹配 = 所在页 + 命中区间（可能跨多个文本项，逐项给出子区间） */
+interface FindMatch {
+  page: number;
+  ranges: Array<{ item: number; s: number; e: number }>;
+}
+
+/** 清掉文本层里上一轮的搜索标记（文本层内容由 pdf.js 命令式生成，React 不管，DOM 手术安全） */
+function clearFindMarks(tl: Element) {
+  tl.querySelectorAll("mark.pdf-find-mark, mark.pdf-find-current").forEach((m) => {
+    const parent = m.parentNode;
+    if (!parent) return;
+    while (m.firstChild) parent.insertBefore(m.firstChild, m);
+    parent.removeChild(m);
+    parent.normalize();
+  });
 }
 
 /* ---------- 单页渲染（canvas + 文本层 + 标注层） ---------- */
@@ -184,6 +204,7 @@ function PdfPageContent({
   onCreate,
   onToggleAnnotation,
   onRatio,
+  onTextLayerReady,
 }: {
   pdfjs: any;
   doc: any;
@@ -195,6 +216,8 @@ function PdfPageContent({
   onToggleAnnotation: (a: PdfAnnotation | null, x: number, y: number) => void;
   /** 页面真实宽高比上报（供占位页用真实比例，而不是 1.3 估算——比例错会让占位页标注/占位高度错位） */
   onRatio?: (pageNo: number, ratio: number) => void;
+  /** 文本层（重）渲染完成：文档内搜索要重新往里贴高亮标记 */
+  onTextLayerReady?: (pageNo: number) => void;
 }) {
   const { t } = useLang();
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -250,7 +273,10 @@ function PdfPageContent({
             await textTask.promise;
           }
         }
-        if (!cancelled) setRendering(false);
+        if (!cancelled) {
+          setRendering(false);
+          onTextLayerReady?.(pageNo);
+        }
       } catch (e) {
         // 渲染被取消（RenderTaskCancelled）不算错误
         const msg = (e as Error)?.message ?? "";
@@ -472,6 +498,24 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
   /** 画词翻译（反馈：pdf 支持画词翻译）：选中文字 → 翻译结果浮层 */
   const [transResult, setTransResult] = useState<{ x: number; y: number; text: string } | null>(null);
   const [translating, setTranslating] = useState(false);
+
+  /* ---------- 文档内搜索（反馈：pdf 展示支持搜索） ---------- */
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQ, setFindQ] = useState("");
+  const [findMatches, setFindMatches] = useState<FindMatch[]>([]);
+  const [findIdx, setFindIdx] = useState(0);
+  /** 全文索引建立进度（首次搜索逐页提取文字层，超大 PDF 需要提示） */
+  const [findProgress, setFindProgress] = useState<string | null>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  /** 每页文字索引：strs（按 textContent 项）+ 拼接文本与偏移（短语跨项匹配用）；懒建立 */
+  const pageIndexRef = useRef<Map<number, { strs: string[]; offsets: number[]; joined: string }>>(new Map());
+  const pageBuildingRef = useRef<Set<number>>(new Set());
+  const findMatchesRef = useRef<FindMatch[]>([]);
+  const findIdxRef = useRef(0);
+  const findQRef = useRef("");
+  findMatchesRef.current = findMatches;
+  findIdxRef.current = findIdx;
+  findQRef.current = findQ;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const pageEls = useRef<Record<number, HTMLDivElement | null>>({});
@@ -817,6 +861,260 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
     }
   }
 
+  /* ---------- 文档内搜索实现 ---------- */
+
+  const closeFind = () => {
+    setFindOpen(false);
+    setFindQ("");
+    setFindMatches([]);
+    setFindIdx(0);
+  };
+
+  /** 懒建立某页文字索引（占位防重入；扫描页 strs 为空） */
+  async function ensurePageIndex(pageNo: number) {
+    const cached = pageIndexRef.current.get(pageNo);
+    if (cached) return cached;
+    if (pageBuildingRef.current.has(pageNo) || !doc) return null;
+    pageBuildingRef.current.add(pageNo);
+    try {
+      const page = await doc.getPage(pageNo);
+      const tc = await page.getTextContent();
+      const strs: string[] = [];
+      for (const it of tc.items as Array<{ str?: string }>) {
+        if (typeof it.str === "string" && it.str) strs.push(it.str);
+      }
+      const offsets: number[] = [];
+      let joined = "";
+      strs.forEach((s, i) => {
+        if (i > 0) joined += " ";
+        offsets.push(joined.length);
+        joined += s;
+      });
+      const entry = { strs, offsets, joined };
+      pageIndexRef.current.set(pageNo, entry);
+      return entry;
+    } catch {
+      return null;
+    } finally {
+      pageBuildingRef.current.delete(pageNo);
+    }
+  }
+
+  /** 首次搜索把所有页建好索引（超大 PDF 逐页提取，显示进度并让出 UI） */
+  async function buildFindIndex(): Promise<boolean> {
+    if (!doc || !numPages) return false;
+    setFindProgress(`0/${numPages}`);
+    let done = 0;
+    for (let p = 1; p <= numPages; p++) {
+      await ensurePageIndex(p);
+      done++;
+      if (done % 10 === 0 || done === numPages) {
+        setFindProgress(`${done}/${numPages}`);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+    setFindProgress(null);
+    return true;
+  }
+
+  /** 跳到第 i 个匹配：翻页 + 等文本层贴好当前标记后滚到视口上 1/3 处 */
+  function gotoFind(i: number, matches: FindMatch[]) {
+    if (!matches.length) return;
+    const idx = ((i % matches.length) + matches.length) % matches.length;
+    setFindIdx(idx);
+    const m = matches[idx];
+    setPage(m.page);
+    const started = Date.now();
+    const tryScroll = () => {
+      const root = scrollRef.current;
+      const mark = pageEls.current[m.page]?.querySelector("mark.pdf-find-current") as HTMLElement | null;
+      if (root && mark) {
+        const top = mark.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+        root.scrollTop = Math.max(0, top - root.clientHeight / 3);
+        return;
+      }
+      // 页面懒渲染/文本层异步生成需要时间，rAF 轮询直到出现（上限 3s）
+      if (Date.now() - started < 3000) requestAnimationFrame(tryScroll);
+    };
+    requestAnimationFrame(tryScroll);
+  }
+
+  /** 把某页的匹配区间贴成文本层 <mark>（span 与文本项按顺序一一对应，空项跨过） */
+  function applyFindMarksToPage(pageNo: number) {
+    const pageEl = pageEls.current[pageNo];
+    const tl = pageEl?.querySelector(".pdf-text-layer");
+    if (!tl) return;
+    clearFindMarks(tl);
+    const q = findQRef.current;
+    if (!q.trim()) return;
+    const pageMatches = findMatchesRef.current.filter((m) => m.page === pageNo);
+    if (!pageMatches.length) return;
+    const current = findMatchesRef.current[findIdxRef.current];
+    // 按文本项归集子区间（当前匹配的区间要标 current）
+    const byItem = new Map<number, Array<{ s: number; e: number; cur: boolean }>>();
+    for (const m of pageMatches) {
+      for (const r of m.ranges) {
+        const arr = byItem.get(r.item) ?? [];
+        arr.push({ s: r.s, e: r.e, cur: m === current });
+        byItem.set(r.item, arr);
+      }
+    }
+    const spans = Array.from(tl.querySelectorAll("span")).filter((sp) => (sp.textContent ?? "") !== "");
+    let sp = 0;
+    for (const item of [...byItem.keys()].sort((a, b) => a - b)) {
+      while (sp < spans.length && (spans[sp].textContent ?? "") === "") sp++;
+      const span = spans[sp];
+      sp++;
+      if (!span) break;
+      const text = span.textContent ?? "";
+      const ranges = byItem.get(item)!.sort((a, b) => a.s - b.s);
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      for (const r of ranges) {
+        if (r.s < last || r.e > text.length) continue;
+        frag.appendChild(document.createTextNode(text.slice(last, r.s)));
+        const mark = document.createElement("mark");
+        mark.textContent = text.slice(r.s, r.e);
+        mark.className = r.cur ? "pdf-find-current" : "pdf-find-mark";
+        frag.appendChild(mark);
+        last = r.e;
+      }
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      while (span.firstChild) span.removeChild(span.firstChild);
+      span.appendChild(frag);
+    }
+  }
+
+  /** 清掉所有已渲染页的搜索标记 */
+  function clearAllFindMarks() {
+    for (const el of Object.values(pageEls.current)) {
+      const tl = el?.querySelector(".pdf-text-layer");
+      if (tl) clearFindMarks(tl);
+    }
+  }
+
+  /* 输入变化：先清旧标记，防抖后重算匹配（首次触发全文索引建立） */
+  useEffect(() => {
+    if (!findOpen) return;
+    clearAllFindMarks();
+    if (!findQ.trim() || !doc) {
+      setFindMatches([]);
+      setFindIdx(0);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (pageIndexRef.current.size < numPages) {
+        const ok = await buildFindIndex();
+        if (cancelled || !ok) return;
+      }
+      const needle = findQ.toLowerCase();
+      const out: FindMatch[] = [];
+      for (let p = 1; p <= numPages && out.length < 400; p++) {
+        const entry = pageIndexRef.current.get(p);
+        if (!entry || !entry.strs.length) continue;
+        // 跨项匹配（短语横跨文本项）：在拼接文本里找，再映射回各项子区间
+        const lowerJoined = entry.joined.toLowerCase();
+        const covered = new Set<number>();
+        let gj = 0;
+        while (out.length < 400) {
+          const at = lowerJoined.indexOf(needle, gj);
+          if (at === -1) break;
+          const ge = at + needle.length;
+          const ranges: FindMatch["ranges"] = [];
+          for (let i = 0; i < entry.strs.length; i++) {
+            const st = entry.offsets[i];
+            const en = st + entry.strs[i].length;
+            if (en <= at || st >= ge) continue;
+            const s = Math.max(at - st, 0);
+            const e = Math.min(ge - st, entry.strs[i].length);
+            if (e > s) {
+              ranges.push({ item: i, s, e });
+              covered.add(i);
+            }
+          }
+          if (ranges.length) out.push({ page: p, ranges });
+          gj = ge;
+        }
+        // 逐项匹配保底（词被 pdf.js 拆进相邻项时，拼接文本反而插入了空格）
+        entry.strs.forEach((str, i) => {
+          if (covered.has(i)) return;
+          const lower = str.toLowerCase();
+          let at = 0;
+          while (out.length < 400) {
+            const hit = lower.indexOf(needle, at);
+            if (hit === -1) break;
+            out.push({ page: p, ranges: [{ item: i, s: hit, e: hit + needle.length }] });
+            at = hit + needle.length;
+          }
+        });
+      }
+      if (cancelled) return;
+      setFindMatches(out);
+      if (out.length) gotoFind(0, out);
+      else setFindIdx(0);
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findQ, findOpen, doc, numPages]);
+
+  /* 匹配/当前项变化 → 给所有已渲染页重新贴标记 */
+  useEffect(() => {
+    if (!findOpen || !findQ.trim()) return;
+    for (const p of visible) applyFindMarksToPage(p);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findMatches, findIdx, visible, findOpen]);
+
+  /* 换文档：索引/搜索状态全部作废 */
+  useEffect(() => {
+    pageIndexRef.current = new Map();
+    pageBuildingRef.current = new Set();
+    setFindMatches([]);
+    setFindIdx(0);
+  }, [doc]);
+
+  /* Ctrl/Cmd+F 打开（capture 抢在 DocPane 与浏览器默认查找之前） */
+  useEffect(() => {
+    if (!active || !doc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "f" || e.key === "F")) {
+        e.preventDefault();
+        e.stopPropagation();
+        setFindOpen(true);
+        setTimeout(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        }, 50);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active, doc]);
+
+  /* 全局搜索跳页（笔记库搜索点击 PDF 结果）：文档就绪前先记下，加载后执行 */
+  const pendingPageJumpRef = useRef<number | null>(null);
+  useEffect(() => {
+    const onJump = (e: Event) => {
+      const d = (e as CustomEvent).detail as { path?: string; page?: number } | null;
+      if (!d?.path || d.path !== path || typeof d.page !== "number") return;
+      if (doc) setPage(d.page);
+      else pendingPageJumpRef.current = d.page;
+    };
+    window.addEventListener("doc-find-jump", onJump);
+    return () => window.removeEventListener("doc-find-jump", onJump);
+  }, [path, doc]);
+
+  useEffect(() => {
+    if (doc && pendingPageJumpRef.current !== null) {
+      const p = pendingPageJumpRef.current;
+      pendingPageJumpRef.current = null;
+      setPage(p);
+    }
+  }, [doc]);
+
   /** 目录条目 → 页码（dest 可能是命名串或 [ref] 数组；带缓存） */
   async function outlineTargetPage(dest: unknown): Promise<number | null> {
     if (dest == null) return null;
@@ -914,6 +1212,20 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
           className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 shrink-0">
           <Eraser className="w-3.5 h-3.5" />
         </button>
+        {/* 文档内搜索（反馈：pdf 展示支持搜索）；Ctrl/Cmd+F 同效 */}
+        <button
+          onClick={() => {
+            if (findOpen) closeFind();
+            else {
+              setFindOpen(true);
+              setTimeout(() => { findInputRef.current?.focus(); findInputRef.current?.select(); }, 50);
+            }
+          }}
+          title={t.docDrawer.pdfFind}
+          className={"p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 shrink-0 " + (findOpen ? "text-blue-600" : "")}
+        >
+          <Search className="w-3.5 h-3.5" />
+        </button>
         <span className="w-px h-4 bg-zinc-300 dark:bg-zinc-700 mx-0.5 shrink-0" />
         <button
           onClick={() => { setOutlineOpen(true); setListOpen(false); }}
@@ -945,6 +1257,57 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
         </span>
       </div>
 
+      {/* 文档内搜索栏（反馈：pdf 展示支持搜索） */}
+      {findOpen && (
+        <div className="absolute right-3 top-10 z-50 flex items-center gap-1 bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg shadow-lg px-2 py-1.5">
+          <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <input
+            ref={findInputRef}
+            value={findQ}
+            onChange={(e) => setFindQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (findMatches.length) gotoFind(e.shiftKey ? findIdx - 1 : findIdx + 1, findMatches);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                closeFind();
+              }
+            }}
+            placeholder={t.docDrawer.pdfFindPlaceholder}
+            className="w-40 sm:w-56 text-xs bg-transparent outline-none"
+          />
+          {findProgress ? (
+            <span className="text-[10px] text-zinc-400 shrink-0 tabular-nums">
+              <Loader2 className="w-3 h-3 inline animate-spin" /> {t.docDrawer.pdfFindIndexing(findProgress)}
+            </span>
+          ) : findQ.trim() ? (
+            <span className="text-[10px] text-zinc-500 tabular-nums shrink-0">
+              {findMatches.length ? `${findIdx + 1}/${findMatches.length}` : t.docDrawer.pdfFindNone}
+            </span>
+          ) : null}
+          <button
+            onClick={() => findMatches.length && gotoFind(findIdx - 1, findMatches)}
+            disabled={!findMatches.length}
+            className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30"
+            title={t.docDrawer.pdfFindPrev}
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => findMatches.length && gotoFind(findIdx + 1, findMatches)}
+            disabled={!findMatches.length}
+            className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30"
+            title={t.docDrawer.pdfFindNext}
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+          <button onClick={closeFind} className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800" title={t.common.close}>
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* 页面滚动区 */}
       <div ref={scrollRef} className="flex-1 overflow-auto min-h-0 bg-zinc-100 dark:bg-zinc-900"
         onScroll={() => {
@@ -973,6 +1336,7 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
                   onCreate={(sel) => handlePending(i + 1, sel)}
                   onToggleAnnotation={(a, x, y) => setPop(a ? { ann: a, x, y } : null)}
                   onRatio={(p, r) => { pageRatioRef.current[p] = r; }}
+                  onTextLayerReady={applyFindMarksToPage}
                 />
               ) : (
                 /* 占位页（反馈：位置改变后标注不能消失）：

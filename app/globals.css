@@ -296,3 +296,26 @@ body {
 .pdf-text-layer ::selection {
   background: rgba(59, 130, 246, 0.25);
 }
+/* 文档内搜索标记（文本层 <mark> 由搜索逻辑命令式插入） */
+.pdf-text-layer mark.pdf-find-mark {
+  background: rgba(250, 204, 21, 0.55);
+  border-radius: 2px;
+  color: transparent;
+  padding: 0;
+}
+.pdf-text-layer mark.pdf-find-current {
+  background: rgba(234, 88, 12, 0.8);
+  border-radius: 2px;
+  color: transparent;
+  padding: 0;
+  outline: 1.5px solid rgba(234, 88, 12, 0.9);
+}
+/* md 文档内搜索高亮：CSS Custom Highlight API（Range，不插 DOM） */
+::highlight(doc-find) {
+  background-color: rgba(250, 204, 21, 0.5);
+  color: inherit;
+}
+::highlight(doc-find-current) {
+  background-color: rgba(234, 88, 12, 0.7);
+  color: #fff;
+}

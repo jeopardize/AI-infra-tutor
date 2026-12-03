@@ -4,7 +4,7 @@
  * （scripts/update.sh 部署时若检测到 LLM 自动润色的 pending summary，也会自动追加）。
  */
 
-export const APP_VERSION = "1.18.0";
+export const APP_VERSION = "1.19.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -14,6 +14,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.19.0",
+    date: "2026-12-03",
+    items: [
+      "全文搜索（一）：文档内搜索——PDF 工具条/Ctrl+F 搜索全文，所有匹配在页面上高亮，可上一个/下一个跳转；md 笔记同样支持（预览高亮 + 编辑器定位同步）",
+      "全文搜索（二）：笔记库搜索——侧栏搜索框搜所有 md 笔记与 PDF 文字层，结果显示片段+文件名+行号/页码，点击打开并跳到对应位置（PDF 首次搜索会逐个建立全文索引并缓存）",
+    ],
+  },
   {
     version: "1.18.0",
     date: "2026-11-23",
