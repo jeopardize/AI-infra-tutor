@@ -300,6 +300,15 @@ export interface Dict {
     pdfUnderline: string;
     pdfTranslate: string;
     pdfTranslateFailed: string;
+    pdfPen: string;
+    pdfPenEraser: string;
+    pdfPenUndo: string;
+    pdfPenWidth: string;
+    pdfPenThin: string;
+    pdfPenMedium: string;
+    pdfPenThick: string;
+    pdfPenHint: string;
+    pdfInkLabel: string;
     pdfFind: string;
     pdfFindPlaceholder: string;
     pdfFindNone: string;
@@ -695,6 +704,15 @@ const zh: Dict = {
     pdfUnderline: "下划线",
     pdfTranslate: "翻译选中内容",
     pdfTranslateFailed: "翻译失败",
+    pdfPen: "手写",
+    pdfPenEraser: "橡皮擦",
+    pdfPenUndo: "撤销上一笔",
+    pdfPenWidth: "笔迹粗细",
+    pdfPenThin: "细",
+    pdfPenMedium: "中",
+    pdfPenThick: "粗",
+    pdfPenHint: "手写中：手指/Apple Pencil 直接书写，滚动页面请先关闭",
+    pdfInkLabel: "手写笔迹",
     pdfFind: "文档内搜索",
     pdfFindPlaceholder: "在本文档中搜索…",
     pdfFindNone: "无匹配",
@@ -1106,6 +1124,15 @@ const en: Dict = {
     pdfUnderline: "Underline",
     pdfTranslate: "Translate selection",
     pdfTranslateFailed: "Translation failed",
+    pdfPen: "Pen",
+    pdfPenEraser: "Eraser",
+    pdfPenUndo: "Undo last stroke",
+    pdfPenWidth: "Stroke width",
+    pdfPenThin: "Thin",
+    pdfPenMedium: "Medium",
+    pdfPenThick: "Thick",
+    pdfPenHint: "Pen on: write with finger / Apple Pencil; turn off to scroll",
+    pdfInkLabel: "Handwritten stroke",
     pdfFind: "Find in document",
     pdfFindPlaceholder: "Search in this document…",
     pdfFindNone: "No matches",

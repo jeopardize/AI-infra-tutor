@@ -4,7 +4,7 @@
  * （scripts/update.sh 部署时若检测到 LLM 自动润色的 pending summary，也会自动追加）。
  */
 
-export const APP_VERSION = "1.19.0";
+export const APP_VERSION = "1.20.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -14,6 +14,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.20.0",
+    date: "2026-12-05",
+    items: [
+      "PDF 手写批注（反馈：支持 iPad 在网页端书写）：工具条「手写」开启后，手指 / Apple Pencil / 鼠标直接在页面上书写（Pointer Events + touch-action，书写时页面不误滚动）",
+      "笔迹归一化存储（相对页面宽高 0-1），随缩放/换端不变形；点间距过滤控制体积，1.2s 自动保存并同步 GitHub，与高亮/下划线同管线",
+      "橡皮擦（拖过即擦除整笔）、撤销上一笔、三档粗细、五色选色；轻点也算一笔（画点）",
+      "笔迹在占位页同样可见；普通模式点击笔迹可改色、加批注、删除；标注列表显示 ✍️ 手写笔迹",
+    ],
+  },
   {
     version: "1.19.0",
     date: "2026-12-03",

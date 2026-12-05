@@ -20,9 +20,15 @@ function sidecarPath(root: string, rel: string): string {
 interface Annotation {
   id: string;
   page: number;
-  /** 归一化矩形（相对页面宽高的 0-1 值） */
+  /** 归一化矩形（相对页面宽高的 0-1 值）；kind=ink 时为空 */
   rects: Array<{ x: number; y: number; w: number; h: number }>;
   color: string;
+  /** highlight=填充高亮；underline=下划线；ink=手写笔迹（反馈：iPad/触屏手写批注） */
+  kind?: "highlight" | "underline" | "ink";
+  /** kind=ink：一笔的归一化点列（0-1） */
+  points?: Array<{ x: number; y: number }>;
+  /** kind=ink：线宽（归一化到页面宽度） */
+  w?: number;
   quote: string;
   note: string;
   createdAt: number;

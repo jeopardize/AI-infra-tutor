@@ -18,8 +18,10 @@ import {
   List,
   ListTree,
   Loader2,
+  PenLine,
   Search,
   Save,
+  Undo2,
   X,
   ZoomIn,
   ZoomOut,
@@ -68,14 +70,24 @@ function loadPdfjs(): Promise<any> {
 
 /* ---------- 标注数据结构与配色 ---------- */
 
+/** 手写笔迹点（归一化到页面宽高的 0-1，随缩放/换端无损） */
+export interface InkPoint {
+  x: number;
+  y: number;
+}
+
 export interface PdfAnnotation {
   id: string;
   page: number;
-  /** 归一化矩形（相对页面宽高的 0-1） */
+  /** 归一化矩形（相对页面宽高的 0-1）；kind=ink 时为空 */
   rects: Array<{ x: number; y: number; w: number; h: number }>;
   color: string;
-  /** highlight=填充高亮（默认）；underline=下划线 */
-  kind: "highlight" | "underline";
+  /** highlight=填充高亮（默认）；underline=下划线；ink=手写笔迹 */
+  kind: "highlight" | "underline" | "ink";
+  /** kind=ink：一笔的点列 */
+  points?: InkPoint[];
+  /** kind=ink：线宽（相对页面宽度的归一化值） */
+  w?: number;
   quote: string;
   note: string;
   createdAt: number;
@@ -158,13 +170,103 @@ function hitAnnotation(
   );
 }
 
-/** 标注层（纯视觉）：渲染某页的高亮/下划线矩形。
+/* ---------- 手写批注（反馈：支持 iPad/触屏在网页端书写批注） ---------- */
+
+/** 手写模式：off=关闭（正常阅读/选择）；draw=书写；erase=橡皮擦 */
+export type PenMode = "off" | "draw" | "erase";
+
+/** 点到折线的最小距离平方（viewBox 空间，等比无畸变） */
+function distToPolylineSq(px: number, py: number, pts: Array<[number, number]>): number {
+  let best = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const [ax, ay] = pts[i];
+    if (i === 0) {
+      best = (px - ax) ** 2 + (py - ay) ** 2;
+      continue;
+    }
+    const [bx, by] = pts[i - 1];
+    const dx = ax - bx;
+    const dy = ay - by;
+    const len2 = dx * dx + dy * dy || 1e-9;
+    const t = Math.max(0, Math.min(1, ((px - bx) * dx + (py - by) * dy) / len2));
+    const cx = bx + t * dx;
+    const cy = by + t * dy;
+    best = Math.min(best, (px - cx) ** 2 + (py - cy) ** 2);
+  }
+  return best;
+}
+
+/** viewBox 坐标换算：x∈0-1 → 0-100；y∈0-1 → 0-100*ratio（与页面真实比例一致，笔画不变形） */
+function inkVB(p: InkPoint, ratio: number): [number, number] {
+  return [p.x * 100, p.y * 100 * ratio];
+}
+
+/** 笔迹点列 → SVG path d；单点画成一个圆点 */
+function inkPathD(points: InkPoint[], ratio: number): string {
+  if (!points.length) return "";
+  const vb = points.map((p) => inkVB(p, ratio));
+  if (vb.length === 1)
+    return `M ${vb[0][0].toFixed(2)} ${vb[0][1].toFixed(2)} l 0.01 0`;
+  return vb.map((p, i) => `${i ? "L" : "M"} ${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(" ");
+}
+
+/** 命中检测（手写）：点落在某条笔迹附近 → 返回该标注 */
+function hitInk(
+  annotations: PdfAnnotation[],
+  pageNo: number,
+  nx: number,
+  ny: number,
+  ratio: number,
+): PdfAnnotation | null {
+  const px = nx * 100;
+  const py = ny * 100 * ratio;
+  for (const a of annotations) {
+    if (a.page !== pageNo || (a.kind ?? "highlight") !== "ink" || !a.points?.length) continue;
+    const pts = a.points.map((p) => inkVB(p, ratio));
+    const r = ((a.w ?? 0.004) * 100) / 2 + 1.2;
+    if (distToPolylineSq(px, py, pts) <= r * r) return a;
+  }
+  return null;
+}
+
+/** 橡皮擦：拖拽点附近应删除的手写标注 id（viewBox 半径 2.4 + 半线宽） */
+function eraseInkAt(
+  annotations: PdfAnnotation[],
+  pageNo: number,
+  nx: number,
+  ny: number,
+  ratio: number,
+): string[] {
+  const px = nx * 100;
+  const py = ny * 100 * ratio;
+  const out: string[] = [];
+  for (const a of annotations) {
+    if (a.page !== pageNo || (a.kind ?? "highlight") !== "ink" || !a.points?.length) continue;
+    const pts = a.points.map((p) => inkVB(p, ratio));
+    const r = 2.4 + ((a.w ?? 0.004) * 100) / 2;
+    if (distToPolylineSq(px, py, pts) <= r * r) out.push(a.id);
+  }
+  return out;
+}
+
+/** 标注层（纯视觉）：渲染某页的高亮/下划线矩形与手写笔迹。
  *  渲染页与"滚出视口的占位页"共用（反馈：PDF 位置改变后标注不能跟着消失） */
-function AnnotationLayer({ annotations, pageNo }: { annotations: PdfAnnotation[]; pageNo: number }) {
+function AnnotationLayer({
+  annotations,
+  pageNo,
+  ratio = 1.3,
+}: {
+  annotations: PdfAnnotation[];
+  pageNo: number;
+  /** 页面真实宽高比（h/w）：笔迹 SVG 的 viewBox 与之同比例 → 画笔粗细不变形 */
+  ratio?: number;
+}) {
   const pageAnns = annotations.filter((a) => a.page === pageNo);
+  const inks = pageAnns.filter((a) => (a.kind ?? "highlight") === "ink");
+  const rectAnns = pageAnns.filter((a) => (a.kind ?? "highlight") !== "ink");
   return (
     <div className="absolute inset-0 z-20 pointer-events-none">
-      {pageAnns.map((a) =>
+      {rectAnns.map((a) =>
         mergeRects(a.rects).map((r, i) => (
           <div
             key={`${a.id}-${i}`}
@@ -191,6 +293,26 @@ function AnnotationLayer({ annotations, pageNo }: { annotations: PdfAnnotation[]
           />
         )),
       )}
+      {inks.length > 0 && (
+        <svg
+          className="absolute inset-0 w-full h-full"
+          viewBox={`0 0 100 ${100 * ratio}`}
+          preserveAspectRatio="none"
+        >
+          {inks.map((a) => (
+            <path
+              key={a.id}
+              d={inkPathD(a.points ?? [], ratio)}
+              fill="none"
+              stroke={a.color}
+              strokeWidth={(a.w ?? 0.004) * 100}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={0.92}
+            />
+          ))}
+        </svg>
+      )}
     </div>
   );
 }
@@ -205,6 +327,11 @@ function PdfPageContent({
   onToggleAnnotation,
   onRatio,
   onTextLayerReady,
+  pen,
+  penColor,
+  penWidth,
+  onInk,
+  onEraseStroke,
 }: {
   pdfjs: any;
   doc: any;
@@ -218,6 +345,14 @@ function PdfPageContent({
   onRatio?: (pageNo: number, ratio: number) => void;
   /** 文本层（重）渲染完成：文档内搜索要重新往里贴高亮标记 */
   onTextLayerReady?: (pageNo: number) => void;
+  /** 手写模式（反馈：iPad/触屏书写批注） */
+  pen: PenMode;
+  penColor: string;
+  penWidth: number;
+  /** 一笔书写完成 → 提交为 kind=ink 标注 */
+  onInk: (pageNo: number, points: InkPoint[]) => void;
+  /** 橡皮擦命中 → 删除该笔迹 */
+  onEraseStroke: (id: string) => void;
 }) {
   const { t } = useLang();
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -226,10 +361,18 @@ function PdfPageContent({
   const [rendering, setRendering] = useState(true);
   /** 扫描版页面（无文字层）：没有可选文字 → 改为拖拽框选矩形高亮（反馈：批注无法使用） */
   const [hasText, setHasText] = useState<boolean | null>(null);
+  /** 页面真实宽高比（渲染前先用占位值，首次渲染时更新）——笔迹 SVG viewBox 用 */
+  const [ratio, setRatio] = useState(1.3);
   const [dragRect, setDragRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const dragStartRef = useRef<{ px: number; py: number; bx: number; by: number; bw: number; bh: number } | null>(null);
   /** 拖拽刚结束 → 吞掉紧随的 click（避免框选后的单击又触发标注气泡命中检测） */
   const suppressClickRef = useRef(false);
+  /** 手写：进行中的一笔（点列 + 最近一个 css 点，用于最小间距过滤控数据量） */
+  const drawingRef = useRef<{ pts: InkPoint[]; lastCss: { x: number; y: number } } | null>(null);
+  /** 橡皮擦拖拽进行中 */
+  const erasingRef = useRef(false);
+  /** 手写实时画布（提交后清空，笔迹由 SVG 标注层统一渲染） */
+  const inkCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -243,6 +386,7 @@ function PdfPageContent({
         // 渲染倍率 渲染 1.75 上限（扫描页大图解码是首屏慢的主因；1.75 在清晰度/速度间折中）
         const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
         const base = page.getViewport({ scale: 1 });
+        setRatio(base.height / base.width);
         onRatio?.(pageNo, base.height / base.width);
         const scale = (width * dpr) / base.width;
         const vp = page.getViewport({ scale });
@@ -290,6 +434,118 @@ function PdfPageContent({
     };
   }, [pdfjs, doc, pageNo, width]);
 
+  /* ---------- 手写批注（反馈：iPad/触屏在网页端书写） ---------- */
+
+  /** 准备实时画布上下文（reset=true 重置位图=清空旧笔画，一笔一清） */
+  function inkCtx(reset: boolean): CanvasRenderingContext2D | null {
+    const canvas = inkCanvasRef.current;
+    if (!canvas) return null;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (w < 2 || h < 2) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (reset || canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return ctx;
+  }
+
+  function normPos(e: React.PointerEvent): { nx: number; ny: number; cssX: number; cssY: number; box: DOMRect } | null {
+    const box = wrapRef.current?.getBoundingClientRect();
+    if (!box || box.width < 2) return null;
+    return {
+      nx: Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)),
+      ny: Math.max(0, Math.min(1, (e.clientY - box.top) / box.height)),
+      cssX: e.clientX - box.left,
+      cssY: e.clientY - box.top,
+      box,
+    };
+  }
+
+  /** 落笔（书写）/按下（橡皮擦）：Pointer Events 统一处理鼠标/手指/Apple Pencil */
+  function penDown(e: React.PointerEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    const pos = normPos(e);
+    if (!pos) return;
+    if (pen === "erase") {
+      erasingRef.current = true;
+      for (const id of eraseInkAt(annotations, pageNo, pos.nx, pos.ny, ratio)) onEraseStroke(id);
+      return;
+    }
+    const ctx = inkCtx(true);
+    if (!ctx) return;
+    ctx.strokeStyle = penColor;
+    ctx.fillStyle = penColor;
+    ctx.lineWidth = Math.max(1.2, penWidth * pos.box.width);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    // 落笔先画一个圆点（轻点也是一笔）
+    ctx.beginPath();
+    ctx.arc(pos.cssX, pos.cssY, ctx.lineWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+    drawingRef.current = {
+      pts: [{ x: +pos.nx.toFixed(4), y: +pos.ny.toFixed(4) }],
+      lastCss: { x: e.clientX, y: e.clientY },
+    };
+  }
+
+  function penMove(e: React.PointerEvent) {
+    if (pen === "erase") {
+      if (!erasingRef.current) return;
+      const pos = normPos(e);
+      if (!pos) return;
+      for (const id of eraseInkAt(annotations, pageNo, pos.nx, pos.ny, ratio)) onEraseStroke(id);
+      return;
+    }
+    const st = drawingRef.current;
+    if (!st) return;
+    const pos = normPos(e);
+    if (!pos) return;
+    // 最小间距过滤（<2px 不记点）：控制存储体积，笔迹仍平滑
+    const dx = e.clientX - st.lastCss.x;
+    const dy = e.clientY - st.lastCss.y;
+    if (dx * dx + dy * dy < 4) return;
+    const ctx = inkCtx(false);
+    if (!ctx) return;
+    const prev = { x: st.lastCss.x - pos.box.left, y: st.lastCss.y - pos.box.top };
+    ctx.beginPath();
+    ctx.moveTo(prev.x, prev.y);
+    ctx.lineTo(pos.cssX, pos.cssY);
+    ctx.stroke();
+    st.lastCss = { x: e.clientX, y: e.clientY };
+    st.pts.push({ x: +pos.nx.toFixed(4), y: +pos.ny.toFixed(4) });
+  }
+
+  /** 收笔：清实时画布 → 笔迹交 SVG 标注层渲染并落盘 */
+  function penUp() {
+    erasingRef.current = false;
+    const st = drawingRef.current;
+    drawingRef.current = null;
+    const canvas = inkCanvasRef.current;
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    if (st && st.pts.length) onInk(pageNo, st.pts);
+  }
+
+  /** 手势被打断（来电/palm 误触等）：丢弃当前笔画，不提交 */
+  function penCancel() {
+    erasingRef.current = false;
+    drawingRef.current = null;
+    const canvas = inkCanvasRef.current;
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+
   /** 选中文字 → 记录待选区（右键菜单里再选「高亮/下划线」；反馈：默认点击不高亮） */
   function selectionRects(): PdfAnnotation["rects"] | null {
     const sel = window.getSelection();
@@ -314,6 +570,7 @@ function PdfPageContent({
   }
 
   function handleMouseUp() {
+    if (pen !== "off") return; // 手写模式：选择/框选让位于书写
     // 扫描版页面走拖拽框选（onRectDragEnd），不做文字选区
     if (hasText === false) return;
     // 仅刷新待选区；无选择时清除（不高亮、不清除选区显示）
@@ -323,7 +580,7 @@ function PdfPageContent({
 
   /** 扫描版页面（无文字层）：拖拽框选矩形 → 待选区 → 浮动条选高亮/下划线 */
   function onRectDragStart(e: React.MouseEvent) {
-    if (e.button !== 0 || hasText !== false) return;
+    if (e.button !== 0 || hasText !== false || pen !== "off") return;
     const box = wrapRef.current?.getBoundingClientRect();
     if (!box) return;
     e.preventDefault();
@@ -357,6 +614,7 @@ function PdfPageContent({
 
   /** 右键：有待选区时弹出「高亮/下划线」菜单（拦截浏览器默认菜单） */
   function handleContextMenu(e: React.MouseEvent) {
+    if (pen !== "off") return;
     const rects = selectionRects();
     if (!rects) return; // 无选择 → 浏览器默认菜单
     e.preventDefault();
@@ -368,27 +626,29 @@ function PdfPageContent({
     });
   }
 
-  /** 点击命中检测：点在标注矩形上 → 编辑气泡；点空白 → 关闭 */
+  /** 点击命中检测：点在标注矩形/手写笔迹上 → 编辑气泡；点空白 → 关闭 */
   function handleClick(e: React.MouseEvent) {
+    if (pen !== "off") return;
     const box = wrapRef.current?.getBoundingClientRect();
     if (!box) return;
     const nx = (e.clientX - box.left) / box.width;
     const ny = (e.clientY - box.top) / box.height;
-    const hit = annotations
-      .filter((a) => a.page === pageNo)
-      .find((a) =>
-        a.rects.some(
-          (r) => nx >= r.x && nx <= r.x + r.w && ny >= r.y && ny <= r.y + r.h,
-        ),
-      );
+    const hit =
+      annotations
+        .filter((a) => a.page === pageNo)
+        .find((a) =>
+          a.rects.some(
+            (r) => nx >= r.x && nx <= r.x + r.w && ny >= r.y && ny <= r.y + r.h,
+          ),
+        ) ?? hitInk(annotations, pageNo, nx, ny, ratio);
     onToggleAnnotation(hit ?? null, e.clientX, e.clientY);
   }
 
   return (
     <div
       ref={wrapRef}
-      className="relative bg-white shadow-md mx-auto"
-      style={{ width }}
+      className={"relative bg-white shadow-md mx-auto " + (pen !== "off" ? "select-none" : "")}
+      style={{ width, touchAction: pen !== "off" ? "none" : undefined }}
       onMouseUp={handleMouseUp}
       onContextMenu={handleContextMenu}
       onClick={(e) => {
@@ -405,6 +665,17 @@ function PdfPageContent({
       <canvas ref={canvasRef} className="block" />
       {/* 文本层（选择用） */}
       <div ref={textRef} className="pdf-text-layer" />
+      {/* 手写层（反馈：iPad/触屏书写）：实时画布在最上层，收笔后清空、笔迹走标注层 */}
+      {pen !== "off" && (
+        <canvas
+          ref={inkCanvasRef}
+          className="absolute inset-0 z-30 w-full h-full"
+          onPointerDown={penDown}
+          onPointerMove={penMove}
+          onPointerUp={penUp}
+          onPointerCancel={penCancel}
+        />
+      )}
       {/* 扫描版：拖拽框选预览矩形 */}
       {dragRect && hasText === false && (
         <div
@@ -424,7 +695,7 @@ function PdfPageContent({
         </div>
       )}
       {/* 标注层（纯视觉，点击命中由 handleClick 处理，不挡文字选择） */}
-      <AnnotationLayer annotations={annotations} pageNo={pageNo} />
+      <AnnotationLayer annotations={annotations} pageNo={pageNo} ratio={ratio} />
       {rendering && (
         <div className="absolute inset-0 flex items-center justify-center text-zinc-300 bg-white/60">
           <Loader2 className="w-5 h-5 animate-spin" />
@@ -479,6 +750,10 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
   const [visible, setVisible] = useState<Set<number>>(new Set([1]));
   const [color, setColor] = useState(COLORS[0].value);
   const [anns, setAnns] = useState<PdfAnnotation[] | null>(null);
+  /** 手写批注模式（反馈：iPad/触屏在网页端书写）：off=正常阅读；draw=书写；erase=橡皮擦 */
+  const [penMode, setPenMode] = useState<PenMode>("off");
+  /** 笔迹粗细（归一化到页面宽度） */
+  const [penWidth, setPenWidth] = useState(0.0035);
   const [dirty, setDirty] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "ok" | "err">("idle");
   const [listOpen, setListOpen] = useState(false);
@@ -838,6 +1113,36 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
 
   const deleteAnnotation = (id: string) =>
     updateAnns((annsRef.current ?? []).filter((a) => a.id !== id));
+
+  /* ---------- 手写批注提交/撤销 ---------- */
+
+  /** 一笔书写完成 → kind=ink 标注（rects 留空；点列归一化，缩放/换端不变形） */
+  const commitInk = useCallback(
+    (page: number, points: InkPoint[]) => {
+      const a: PdfAnnotation = {
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        page,
+        rects: [],
+        color,
+        kind: "ink",
+        points,
+        w: penWidth,
+        quote: "",
+        note: "",
+        createdAt: Date.now(),
+      };
+      updateAnns([...(annsRef.current ?? []), a]);
+    },
+    [color, penWidth, updateAnns],
+  );
+
+  /** 撤销最近一笔手写 */
+  const undoInk = () => {
+    const inks = (annsRef.current ?? []).filter((a) => (a.kind ?? "highlight") === "ink");
+    if (!inks.length) return;
+    const last = inks.reduce((m, a) => (a.createdAt >= m.createdAt ? a : m));
+    deleteAnnotation(last.id);
+  };
 
   /** 画词翻译：选中文字 → /api/translate（与网页翻译同管线），结果浮层展示 */
   async function translateSelection(x: number, y: number) {
@@ -1212,6 +1517,58 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
           className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 shrink-0">
           <Eraser className="w-3.5 h-3.5" />
         </button>
+        {/* 手写批注（反馈：iPad/触屏在网页端书写） */}
+        <button
+          onClick={() => setPenMode((m) => (m === "off" ? "draw" : "off"))}
+          title={t.docDrawer.pdfPen}
+          className={"px-1.5 py-0.5 rounded border flex items-center gap-1 shrink-0 " +
+            (penMode !== "off"
+              ? "bg-blue-600 text-white border-blue-600"
+              : "border-zinc-300 dark:border-zinc-700 hover:bg-zinc-200 dark:hover:bg-zinc-800")}
+        >
+          <PenLine className="w-3.5 h-3.5" />
+          {t.docDrawer.pdfPen}
+        </button>
+        {penMode !== "off" && (
+          <>
+            <button
+              onClick={() => setPenMode((m) => (m === "erase" ? "draw" : "erase"))}
+              title={t.docDrawer.pdfPenEraser}
+              className={"p-1 rounded shrink-0 " +
+                (penMode === "erase" ? "bg-blue-600 text-white" : "hover:bg-zinc-200 dark:hover:bg-zinc-800")}
+            >
+              <Eraser className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={undoInk}
+              title={t.docDrawer.pdfPenUndo}
+              className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 shrink-0"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            {[
+              { w: 0.002, dot: 3, label: t.docDrawer.pdfPenThin },
+              { w: 0.0035, dot: 4.5, label: t.docDrawer.pdfPenMedium },
+              { w: 0.006, dot: 6.5, label: t.docDrawer.pdfPenThick },
+            ].map(({ w, dot, label }) => (
+              <button
+                key={w}
+                onClick={() => setPenWidth(w)}
+                title={`${t.docDrawer.pdfPenWidth} · ${label}`}
+                className={"w-5 h-5 rounded-full border shrink-0 flex items-center justify-center " +
+                  (penWidth === w
+                    ? "border-blue-500 bg-blue-50 dark:bg-blue-950"
+                    : "border-zinc-300 dark:border-zinc-600 hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+              >
+                <span
+                  className={"rounded-full " + (penWidth === w ? "bg-blue-600" : "bg-zinc-500 dark:bg-zinc-300")}
+                  style={{ width: dot, height: dot }}
+                />
+              </button>
+            ))}
+            <span className="text-[10px] text-zinc-400 shrink-0 hidden md:inline">{t.docDrawer.pdfPenHint}</span>
+          </>
+        )}
         {/* 文档内搜索（反馈：pdf 展示支持搜索）；Ctrl/Cmd+F 同效 */}
         <button
           onClick={() => {
@@ -1337,11 +1694,16 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
                   onToggleAnnotation={(a, x, y) => setPop(a ? { ann: a, x, y } : null)}
                   onRatio={(p, r) => { pageRatioRef.current[p] = r; }}
                   onTextLayerReady={applyFindMarksToPage}
+                  pen={penMode}
+                  penColor={color}
+                  penWidth={penWidth}
+                  onInk={commitInk}
+                  onEraseStroke={deleteAnnotation}
                 />
               ) : (
                 /* 占位页（反馈：位置改变后标注不能消失）：
                    - 高度用该页真实宽高比（渲染过一次后记录），不再是 1.3 估算 → 滚动/翻页落点准
-                   - 仍渲染标注层并支持点击命中，标注在占位页上也持续可见 */
+                   - 仍渲染标注层（含手写笔迹）并支持点击命中，标注在占位页上也持续可见 */
                 <div
                   className="relative bg-white shadow-md mx-auto flex items-center justify-center text-zinc-300"
                   style={{ width: width * zoom, height: width * zoom * (pageRatioRef.current[i + 1] ?? 1.3) }}
@@ -1350,11 +1712,12 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
                     const box = e.currentTarget.getBoundingClientRect();
                     const nx = (e.clientX - box.left) / box.width;
                     const ny = (e.clientY - box.top) / box.height;
-                    const hit = hitAnnotation(anns, i + 1, nx, ny);
+                    const r = pageRatioRef.current[i + 1] ?? 1.3;
+                    const hit = hitAnnotation(anns, i + 1, nx, ny) ?? hitInk(anns, i + 1, nx, ny, r);
                     setPop(hit ? { ann: hit, x: e.clientX, y: e.clientY } : null);
                   }}
                 >
-                  <AnnotationLayer annotations={anns} pageNo={i + 1} />
+                  <AnnotationLayer annotations={anns} pageNo={i + 1} ratio={pageRatioRef.current[i + 1] ?? 1.3} />
                   <FileText className="w-6 h-6" />
                 </div>
               )}
@@ -1483,20 +1846,25 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center gap-1 mb-1.5">
-            <div className="flex rounded-md border border-zinc-300 dark:border-zinc-700 overflow-hidden mr-1">
-              <button
-                onClick={() => patchAnnotation(pop.ann.id, { kind: "highlight" })}
-                className={"px-1.5 py-0.5 " + ((pop.ann.kind ?? "highlight") === "highlight" ? "bg-blue-600 text-white" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
-              >
-                {t.docDrawer.pdfHighlight}
-              </button>
-              <button
-                onClick={() => patchAnnotation(pop.ann.id, { kind: "underline" })}
-                className={"px-1.5 py-0.5 " + (pop.ann.kind === "underline" ? "bg-blue-600 text-white" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
-              >
-                {t.docDrawer.pdfUnderline}
-              </button>
-            </div>
+            {(pop.ann.kind ?? "highlight") !== "ink" && (
+              <div className="flex rounded-md border border-zinc-300 dark:border-zinc-700 overflow-hidden mr-1">
+                <button
+                  onClick={() => patchAnnotation(pop.ann.id, { kind: "highlight" })}
+                  className={"px-1.5 py-0.5 " + ((pop.ann.kind ?? "highlight") === "highlight" ? "bg-blue-600 text-white" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+                >
+                  {t.docDrawer.pdfHighlight}
+                </button>
+                <button
+                  onClick={() => patchAnnotation(pop.ann.id, { kind: "underline" })}
+                  className={"px-1.5 py-0.5 " + (pop.ann.kind === "underline" ? "bg-blue-600 text-white" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+                >
+                  {t.docDrawer.pdfUnderline}
+                </button>
+              </div>
+            )}
+            {(pop.ann.kind ?? "highlight") === "ink" && (
+              <span className="mr-1 text-[10px] text-zinc-400">✍️ {t.docDrawer.pdfInkLabel}</span>
+            )}
             {COLORS.map((c) => (
               <button
                 key={c.value}
@@ -1583,6 +1951,11 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
                 >
                   <div className="text-zinc-400 mb-0.5">P{a.page}</div>
                   {a.quote && <div className="line-clamp-2 text-zinc-600 dark:text-zinc-300">{a.quote}</div>}
+                  {(a.kind ?? "highlight") === "ink" && (
+                    <div className="line-clamp-2 text-zinc-600 dark:text-zinc-300">
+                      ✍️ {t.docDrawer.pdfInkLabel}
+                    </div>
+                  )}
                   {a.note && <div className="mt-1 text-blue-600 dark:text-blue-400 line-clamp-2">📝 {a.note}</div>}
                 </button>
               ))}
