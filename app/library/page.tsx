@@ -604,6 +604,28 @@ export default function LibraryPage() {
     [],
   );
 
+  /** 移动/重命名后：迁移 PDF 阅读位置记忆（localStorage 以 `pdf-pos:<path>` 为 key），
+   *  文件夹时连同其下所有文档的记录一起改挂到新路径（反馈：标注与阅读状态随文档移动） */
+  const migratePdfPos = useCallback((oldPath: string, newPath: string) => {
+    if (oldPath === newPath) return;
+    try {
+      const oldVal = localStorage.getItem(`pdf-pos:${oldPath}`);
+      if (oldVal !== null) {
+        localStorage.setItem(`pdf-pos:${newPath}`, oldVal);
+        localStorage.removeItem(`pdf-pos:${oldPath}`);
+      }
+      const prefix = `pdf-pos:${oldPath}/`;
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        localStorage.setItem(`pdf-pos:${newPath}/${k.slice(prefix.length)}`, localStorage.getItem(k)!);
+        localStorage.removeItem(k);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   async function renameNode(node: DocNode) {
     const newName = window.prompt(`重命名「${node.name}」为：`, node.name);
     if (!newName || newName.trim() === node.name) return;
@@ -623,6 +645,7 @@ export default function LibraryPage() {
     }
     // 重命名后：旧路径标签失效 → 清理；若被重命名的文件正开着，直接打开新路径
     const newRel = node.path.split("/").slice(0, -1).concat(newName.trim()).join("/");
+    migratePdfPos(node.path, newRel);
     if (node.type === "file" && openPath === node.path) setOpenPath(newRel);
     if (node.type === "file" && rightPath === node.path) setRightPath(newRel);
     purgeStaleTabs(node.path, { prefixMatch: node.type === "dir" });
@@ -654,11 +677,15 @@ export default function LibraryPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path: srcPath, targetDir, repo: repoId }),
     });
-    const json = (await r.json()) as { error?: string; noop?: boolean };
+    const json = (await r.json()) as { error?: string; noop?: boolean; path?: string };
     if (!r.ok) {
       alert(`移动失败：${json.error}`);
       return;
     }
+    // PDF 阅读位置记忆迁移到新路径（服务端已同步迁移标注 sidecar）
+    const movedName = srcPath.split("/").pop() ?? "";
+    const newRel = json.path ?? (targetDir ? `${targetDir}/${movedName}` : movedName);
+    if (!json.noop) migratePdfPos(srcPath, newRel);
     // 若抽屉正打开被移动的文档，先关闭（路径已失效）
     setOpenPath((p) => (p && (p === srcPath || p.startsWith(`${srcPath}/`)) ? null : p));
     setRightPath((p) => (p && (p === srcPath || p.startsWith(`${srcPath}/`)) ? null : p));

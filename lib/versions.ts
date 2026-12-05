@@ -4,7 +4,7 @@
  * （scripts/update.sh 部署时若检测到 LLM 自动润色的 pending summary，也会自动追加）。
  */
 
-export const APP_VERSION = "1.20.0";
+export const APP_VERSION = "1.20.1";
 
 export interface ChangelogEntry {
   version: string;
@@ -14,6 +14,15 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.20.1",
+    date: "2026-12-05",
+    items: [
+      "标注跟随文档移动（反馈）：md/PDF 移动或重命名（含整文件夹拖动）时，PDF 标注 sidecar 同步迁移到新路径，标注不再因移动而丢失；md 的红/蓝笔批注写在文件内容里天然跟随",
+      "修复删除子目录文件时标注 sidecar 残留（旧逻辑 basename 丢失目录层级，现为完整路径扁平化）",
+      "PDF 阅读位置记忆（pdf-pos）随移动/重命名迁移，新路径打开即回到上次看到的页与行",
+    ],
+  },
   {
     version: "1.20.0",
     date: "2026-12-05",

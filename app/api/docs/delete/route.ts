@@ -3,6 +3,7 @@ import path from "node:path";
 import { getLibraryRepo } from "@/lib/docs/repos";
 import { resolveSafe } from "@/lib/docs/fs";
 import { syncPushNotes } from "@/lib/docs/sync";
+import { annotationSidecarFile } from "@/lib/docs/annotations";
 
 export const runtime = "nodejs";
 
@@ -29,19 +30,17 @@ export async function DELETE(req: Request) {
   // 文件夹删除时清理其下所有文档对应的 sidecar（按前缀匹配）
   try {
     const annDir = path.join(repo.root, ".annotations");
-    const flat = path.basename(rel).replace(/\//g, "__");
     if (stat.isDirectory()) {
-      const prefix = `${flat}__`;
-      const files = await fs.readdir(annDir).catch(() => [] as string[]);
       const dirPrefix = `${rel.replace(/\//g, "__")}__`;
+      const files = await fs.readdir(annDir).catch(() => [] as string[]);
       for (const f of files) {
-        if (f.startsWith(`${dirPrefix}`)) {
+        if (f.startsWith(dirPrefix)) {
           await fs.rm(path.join(annDir, f), { force: true }).catch(() => {});
         }
       }
-      void prefix;
     } else {
-      await fs.rm(path.join(annDir, `${flat}.annotations.json`), { force: true }).catch(() => {});
+      // 修复：必须用完整相对路径扁平化（旧逻辑 basename 丢目录，子目录文件的 sidecar 会残留成孤儿）
+      await fs.rm(path.join(annDir, annotationSidecarFile(rel)), { force: true }).catch(() => {});
     }
   } catch {
     /* sidecar 清理尽力而为 */

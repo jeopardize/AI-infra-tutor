@@ -3,6 +3,7 @@ import path from "node:path";
 import { repoFromRequest } from "@/lib/docs/repos";
 import { resolveSafe } from "@/lib/docs/fs";
 import { syncPushNotes } from "@/lib/docs/sync";
+import { migrateAnnotationSidecars } from "@/lib/docs/annotations";
 
 export const runtime = "nodejs";
 
@@ -91,6 +92,8 @@ export async function POST(req: Request) {
   if (IMAGE_EXT_RE.test(body.path)) {
     refsUpdated = await updateImageRefs(repo.root, body.path, newRel).catch(() => 0);
   }
+  // PDF 标注 sidecar 跟随重命名（文件与文件夹均按前缀迁移）
+  const annsMoved = await migrateAnnotationSidecars(repo.root, body.path, newRel, stat.isDirectory());
   await syncPushNotes(`web: rename ${body.path} -> ${name}`, repo.root);
-  return Response.json({ ok: true, path: newRel, refsUpdated });
+  return Response.json({ ok: true, path: newRel, refsUpdated, annsMoved });
 }

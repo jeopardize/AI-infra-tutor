@@ -3,6 +3,7 @@ import path from "node:path";
 import { repoFromRequest } from "@/lib/docs/repos";
 import { resolveSafe } from "@/lib/docs/fs";
 import { syncPushNotes } from "@/lib/docs/sync";
+import { migrateAnnotationSidecars } from "@/lib/docs/annotations";
 
 export const runtime = "nodejs";
 
@@ -66,6 +67,8 @@ export async function POST(req: Request) {
   } catch (err) {
     return Response.json({ error: (err as Error).message }, { status: 500 });
   }
+  // PDF 标注 sidecar 跟随文档迁移（反馈：标注随文档/文件夹移动），md 批注在内容里天然跟随
+  const annsMoved = await migrateAnnotationSidecars(repo.root, body.path, newRel, stat.isDirectory());
   await syncPushNotes(`web: move ${body.path} -> ${newRel}`, repo.root);
-  return Response.json({ ok: true, path: newRel });
+  return Response.json({ ok: true, path: newRel, annsMoved });
 }
