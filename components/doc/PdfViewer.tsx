@@ -14,6 +14,7 @@ import {
   ChevronUp,
   Eraser,
   FileText,
+  Hand,
   Languages,
   List,
   ListTree,
@@ -330,6 +331,7 @@ function PdfPageContent({
   pen,
   penColor,
   penWidth,
+  penFingerDraw,
   onInk,
   onEraseStroke,
 }: {
@@ -349,6 +351,8 @@ function PdfPageContent({
   pen: PenMode;
   penColor: string;
   penWidth: number;
+  /** true=手指也落墨（无手写笔场景）；false=手指不落墨，交给容器手势（单指滚动/双指缩放） */
+  penFingerDraw: boolean;
   /** 一笔书写完成 → 提交为 kind=ink 标注 */
   onInk: (pageNo: number, points: InkPoint[]) => void;
   /** 橡皮擦命中 → 删除该笔迹 */
@@ -468,6 +472,8 @@ function PdfPageContent({
 
   /** 落笔（书写）/按下（橡皮擦）：Pointer Events 统一处理鼠标/手指/Apple Pencil */
   function penDown(e: React.PointerEvent) {
+    // 手指导航模式：不拦截，冒泡给滚动容器手势引擎（单指滚动 / 双指缩放）
+    if (e.pointerType === "touch" && !penFingerDraw) return;
     e.preventDefault();
     e.stopPropagation();
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -754,6 +760,8 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
   const [penMode, setPenMode] = useState<PenMode>("off");
   /** 笔迹粗细（归一化到页面宽度） */
   const [penWidth, setPenWidth] = useState(0.0035);
+  /** 手指行为：true=手指也落墨（无手写笔场景）；false=手指滚动/双指缩放（反馈：书写时手指可上下滚动、双指缩放） */
+  const [penFingerDraw, setPenFingerDraw] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "ok" | "err">("idle");
   const [listOpen, setListOpen] = useState(false);
@@ -1067,6 +1075,158 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
       if (raf) cancelAnimationFrame(raf);
     };
   }, [numPages, doc, pageTopInRoot]);
+
+  /* ---------- 触屏手势（反馈：手写时手指上下滚动、双指缩放页面） ----------
+   *  挂在滚动容器上：单指=直接滚动（带惯性 fling），双指=pinch 缩放（锚定当前页+页内偏移，
+   *  页面重排后不漂移）。仅手写模式且未开「手指书写」时接管 touch；Pencil/鼠标照常落墨。
+   *  挂容器而非单页画布：跨页手势/页面懒卸载期间手势不断流。 */
+  const touchPtsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const panLastRef = useRef<{ x: number; y: number } | null>(null);
+  const pinchPrevDistRef = useRef(0);
+  const pinchAccumRef = useRef(1);
+  const pinchActiveRef = useRef(false);
+  const panVelRef = useRef({ x: 0, y: 0 });
+  const lastPanAtRef = useRef(0);
+  const flingRafRef = useRef(0);
+  /** 双指缩放锚点：手势开始时的页与页内偏移；缩放步进后按总倍率还原 */
+  const pinchAnchorRef = useRef<{ page: number; offY: number; k: number } | null>(null);
+
+  const gestureOn = () => penMode !== "off" && !penFingerDraw;
+
+  /** 应用一次 pinch 步进（≥4% 才应用一次，避免连续缩放触发整页画布高频重渲染） */
+  function applyPinch(k: number) {
+    const a = pinchAnchorRef.current;
+    setZoom((z) => {
+      const nz = Math.min(2.5, Math.max(0.5, z * k));
+      return Math.round(nz * 1000) / 1000;
+    });
+    if (a) a.k *= k;
+  }
+
+  function gestureDown(e: React.PointerEvent) {
+    if (!gestureOn() || e.pointerType !== "touch") return;
+    e.preventDefault();
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    // 新手势起：停掉上一轮惯性
+    if (flingRafRef.current) { cancelAnimationFrame(flingRafRef.current); flingRafRef.current = 0; }
+    const pts = touchPtsRef.current;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) {
+      panLastRef.current = { x: e.clientX, y: e.clientY };
+      lastPanAtRef.current = performance.now();
+      panVelRef.current = { x: 0, y: 0 };
+    } else {
+      panLastRef.current = null;
+      if (pts.size === 2) {
+        const [a, b] = [...pts.values()];
+        pinchPrevDistRef.current = Math.hypot(a.x - b.x, a.y - b.y);
+        pinchAccumRef.current = 1;
+        pinchActiveRef.current = true;
+        pinchAnchorRef.current = { page: curPageRef.current, offY: offYRef.current, k: 1 };
+      } else {
+        pinchActiveRef.current = false; // 三指及以上：放弃缩放
+      }
+    }
+  }
+
+  function gestureMove(e: React.PointerEvent) {
+    if (!gestureOn() || e.pointerType !== "touch") return;
+    const pts = touchPtsRef.current;
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1 && panLastRef.current && !pinchActiveRef.current) {
+      const dx = e.clientX - panLastRef.current.x;
+      const dy = e.clientY - panLastRef.current.y;
+      panLastRef.current = { x: e.clientX, y: e.clientY };
+      const root = scrollRef.current;
+      if (root && (dx || dy)) {
+        root.scrollLeft -= dx;
+        root.scrollTop -= dy;
+        // 惯性速度估计（指数平滑，单位 px/ms）
+        const now = performance.now();
+        const dt = now - lastPanAtRef.current;
+        if (dt > 0 && dt < 80) {
+          panVelRef.current.x = panVelRef.current.x * 0.6 - (dx / dt) * 0.4;
+          panVelRef.current.y = panVelRef.current.y * 0.6 - (dy / dt) * 0.4;
+        }
+        lastPanAtRef.current = now;
+      }
+    } else if (pts.size === 2 && pinchActiveRef.current) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (d > 1 && pinchPrevDistRef.current > 1) {
+        pinchAccumRef.current *= d / pinchPrevDistRef.current;
+        if (pinchAccumRef.current >= 1.04 || pinchAccumRef.current <= 1 / 1.04) {
+          applyPinch(pinchAccumRef.current);
+          pinchAccumRef.current = 1;
+        }
+      }
+      pinchPrevDistRef.current = d;
+    }
+  }
+
+  function gestureUp(e: React.PointerEvent) {
+    if (!gestureOn() || e.pointerType !== "touch") return;
+    if (!touchPtsRef.current.delete(e.pointerId)) return;
+    if (touchPtsRef.current.size === 1) {
+      // 双指 → 单指：结束缩放，剩余手指转为滚动（重设锚点防跳变）
+      if (pinchActiveRef.current) {
+        if (pinchAccumRef.current !== 1) { applyPinch(pinchAccumRef.current); pinchAccumRef.current = 1; }
+        pinchActiveRef.current = false;
+      }
+      const rem = [...touchPtsRef.current.values()][0];
+      panLastRef.current = { x: rem.x, y: rem.y };
+      lastPanAtRef.current = performance.now();
+      panVelRef.current = { x: 0, y: 0 };
+    } else if (touchPtsRef.current.size === 0) {
+      if (pinchActiveRef.current) {
+        if (pinchAccumRef.current !== 1) { applyPinch(pinchAccumRef.current); pinchAccumRef.current = 1; }
+        pinchActiveRef.current = false;
+      }
+      panLastRef.current = null;
+      // 惯性滚动（iOS 手感）：速度衰减直至近停
+      const v = panVelRef.current;
+      if (Math.hypot(v.x, v.y) > 0.25) {
+        let vX = v.x;
+        let vY = v.y;
+        const step = () => {
+          const root = scrollRef.current;
+          if (!root) { flingRafRef.current = 0; return; }
+          root.scrollLeft += vX * 16;
+          root.scrollTop += vY * 16;
+          vX *= 0.93;
+          vY *= 0.93;
+          if (Math.hypot(vX, vY) > 0.05) flingRafRef.current = requestAnimationFrame(step);
+          else flingRafRef.current = 0;
+        };
+        flingRafRef.current = requestAnimationFrame(step);
+      }
+    }
+  }
+
+  function gestureCancel(e: React.PointerEvent) {
+    if (!gestureOn() || e.pointerType !== "touch") return;
+    if (!touchPtsRef.current.delete(e.pointerId)) return;
+    pinchActiveRef.current = false;
+    panLastRef.current = null;
+    if (touchPtsRef.current.size === 1) {
+      const rem = [...touchPtsRef.current.values()][0];
+      panLastRef.current = { x: rem.x, y: rem.y };
+    }
+  }
+
+  /* 双指缩放步进后：回到手势锚点（页 + 页内偏移×总倍率），页面重排不漂移 */
+  useEffect(() => {
+    const a = pinchAnchorRef.current;
+    if (!a || !doc) return;
+    const raf = requestAnimationFrame(() => {
+      requestAnimationFrame(() => restoreScroll(a.page, Math.round(a.offY * a.k)));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [zoom, doc, restoreScroll]);
+
+  /* 卸载兜底：停惯性动画 */
+  useEffect(() => () => { if (flingRafRef.current) cancelAnimationFrame(flingRafRef.current); }, []);
 
   /** 子页回调：null=清除待选区；x/y>0 表示来自右键（打开菜单），否则仅更新待选区 */
   const handlePending = useCallback(
@@ -1546,6 +1706,18 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
             >
               <Undo2 className="w-3.5 h-3.5" />
             </button>
+            {/* 手指行为切换（反馈：手指滚动/双指缩放 ↔ 手指书写） */}
+            <button
+              onClick={() => setPenFingerDraw((v) => !v)}
+              title={t.docDrawer.pdfPenFingerToggle}
+              className={"px-1.5 py-0.5 rounded border flex items-center gap-1 shrink-0 " +
+                (penFingerDraw
+                  ? "bg-blue-600 text-white border-blue-600"
+                  : "border-zinc-300 dark:border-zinc-700 hover:bg-zinc-200 dark:hover:bg-zinc-800")}
+            >
+              <Hand className="w-3.5 h-3.5" />
+              {penFingerDraw ? t.docDrawer.pdfPenFingerDraw : t.docDrawer.pdfPenFingerScroll}
+            </button>
             {[
               { w: 0.002, dot: 3, label: t.docDrawer.pdfPenThin },
               { w: 0.0035, dot: 4.5, label: t.docDrawer.pdfPenMedium },
@@ -1566,7 +1738,9 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
                 />
               </button>
             ))}
-            <span className="text-[10px] text-zinc-400 shrink-0 hidden md:inline">{t.docDrawer.pdfPenHint}</span>
+            <span className="text-[10px] text-zinc-400 shrink-0 hidden md:inline">
+              {penFingerDraw ? t.docDrawer.pdfPenHintDraw : t.docDrawer.pdfPenHint}
+            </span>
           </>
         )}
         {/* 文档内搜索（反馈：pdf 展示支持搜索）；Ctrl/Cmd+F 同效 */}
@@ -1665,8 +1839,15 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
         </div>
       )}
 
-      {/* 页面滚动区 */}
-      <div ref={scrollRef} className="flex-1 overflow-auto min-h-0 bg-zinc-100 dark:bg-zinc-900"
+      {/* 页面滚动区（手写模式下容器也禁原生触摸：单指滚动/双指缩放由手势引擎接管） */}
+      <div
+        ref={scrollRef}
+        className="flex-1 overflow-auto min-h-0 bg-zinc-100 dark:bg-zinc-900"
+        style={{ touchAction: penMode !== "off" ? "none" : undefined }}
+        onPointerDown={gestureDown}
+        onPointerMove={gestureMove}
+        onPointerUp={gestureUp}
+        onPointerCancel={gestureCancel}
         onScroll={() => {
           setMenu(null);
           setPending(null);
@@ -1697,6 +1878,7 @@ export function PdfViewer({ path, active = true, repo }: { path: string; active?
                   pen={penMode}
                   penColor={color}
                   penWidth={penWidth}
+                  penFingerDraw={penFingerDraw}
                   onInk={commitInk}
                   onEraseStroke={deleteAnnotation}
                 />

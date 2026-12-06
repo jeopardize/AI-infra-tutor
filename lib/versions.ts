@@ -4,7 +4,7 @@
  * （scripts/update.sh 部署时若检测到 LLM 自动润色的 pending summary，也会自动追加）。
  */
 
-export const APP_VERSION = "1.20.1";
+export const APP_VERSION = "1.20.2";
 
 export interface ChangelogEntry {
   version: string;
@@ -14,6 +14,15 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.20.2",
+    date: "2026-12-06",
+    items: [
+      "手写模式触屏手势（反馈：手指可滚动、双指可缩放）：单指上下滚动页面（1:1 跟手 + 松手惯性），双指捏合缩放并锚定当前页与页内偏移，页面重排不漂移；手势引擎挂滚动容器，跨页手势/页面懒卸载不断流",
+      "书写由 Apple Pencil/鼠标负责；「手指书写」开关保留无手写笔时手指落墨能力（默认手指=滚动+缩放）",
+      "双指缩放按 ≥4% 量化步进应用，避免连续捏合触发整页画布高频重渲染卡顿",
+    ],
+  },
   {
     version: "1.20.1",
     date: "2026-12-05",

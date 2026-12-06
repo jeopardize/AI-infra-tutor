@@ -308,6 +308,10 @@ export interface Dict {
     pdfPenMedium: string;
     pdfPenThick: string;
     pdfPenHint: string;
+    pdfPenHintDraw: string;
+    pdfPenFingerToggle: string;
+    pdfPenFingerDraw: string;
+    pdfPenFingerScroll: string;
     pdfInkLabel: string;
     pdfFind: string;
     pdfFindPlaceholder: string;
@@ -711,7 +715,11 @@ const zh: Dict = {
     pdfPenThin: "细",
     pdfPenMedium: "中",
     pdfPenThick: "粗",
-    pdfPenHint: "手写中：手指/Apple Pencil 直接书写，滚动页面请先关闭",
+    pdfPenHint: "手写中：Apple Pencil/鼠标书写，手指滚动页面、双指缩放",
+    pdfPenHintDraw: "手写中：手指/Apple Pencil/鼠标均可书写；滚动页面请先关闭",
+    pdfPenFingerToggle: "切换手指行为：书写 / 滚动+缩放",
+    pdfPenFingerDraw: "手指书写",
+    pdfPenFingerScroll: "手指滚动",
     pdfInkLabel: "手写笔迹",
     pdfFind: "文档内搜索",
     pdfFindPlaceholder: "在本文档中搜索…",
@@ -1131,7 +1139,11 @@ const en: Dict = {
     pdfPenThin: "Thin",
     pdfPenMedium: "Medium",
     pdfPenThick: "Thick",
-    pdfPenHint: "Pen on: write with finger / Apple Pencil; turn off to scroll",
+    pdfPenHint: "Pen on: stylus/mouse draws; finger scrolls, pinch to zoom",
+    pdfPenHintDraw: "Pen on: finger/stylus/mouse all draw; turn off to scroll",
+    pdfPenFingerToggle: "Toggle finger behavior: draw / scroll+zoom",
+    pdfPenFingerDraw: "Finger draws",
+    pdfPenFingerScroll: "Finger scrolls",
     pdfInkLabel: "Handwritten stroke",
     pdfFind: "Find in document",
     pdfFindPlaceholder: "Search in this document…",
