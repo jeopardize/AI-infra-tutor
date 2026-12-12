@@ -4,7 +4,7 @@
  * （scripts/update.sh 部署时若检测到 LLM 自动润色的 pending summary，也会自动追加）。
  */
 
-export const APP_VERSION = "1.20.2";
+export const APP_VERSION = "1.21.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -14,6 +14,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.21.0",
+    date: "2026-12-12",
+    items: [
+      "笔记库思维导图：新建 .mm.md 导图文件，右键目录即可创建；上传 .xmind 自动转换为可编辑大纲（新旧版格式都支持）；画布实时编辑——双击改名、Tab/Enter 加子级/同级、Delete 删除、折叠分支、拖拽平移、滚轮缩放，自动保存与手动保存照常生效",
+      "导图嵌入 md 实时渲染：编辑工具条「插入导图」把 .mm.md 文件引用进笔记（也可新建并插入），预览中直接渲染成导图；导图文件保存后所有内嵌处同页/跨标签即时刷新；```mindmap 代码块同样支持内联渲染",
+      "排版配置 typography.css（类似 Typora 的 user.css）：笔记库根目录一个 CSS 文件即可调整 markdown 渲染的字体/字号/行高/字距，保存全站实时生效；设置页可视化编辑带实时预览",
+      "设置页（头像下拉进入 /settings）：MD 排版编辑、简历修改入口、笔记库管理（仓库列表与路径）、API Key/模型/.env.local 配置（掩码展示、保存即时生效），顶栏头像下拉直达",
+      "顶栏默认收起、鼠标悬浮展开：桌面端收起为细条节省视线干扰，悬浮展开完整导航；移动端保持常显",
+    ],
+  },
   {
     version: "1.20.2",
     date: "2026-12-06",

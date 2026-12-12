@@ -34,10 +34,10 @@ export async function POST(req: Request) {
   }
   const repo = await repoFromRequest(req, body.repo);
   if (!repo) return Response.json({ error: "unknown_repo" }, { status: 404 });
-  // 只允许 markdown
-  if (!/\.(md|markdown)$/i.test(body.path)) {
+  // 允许 markdown 与 .css（排版配置 typography.css 在应用内编辑）
+  if (!/\.(md|markdown|css)$/i.test(body.path)) {
     return Response.json(
-      { error: "only .md / .markdown files are writable" },
+      { error: "only .md / .markdown / .css files are writable" },
       { status: 400 },
     );
   }

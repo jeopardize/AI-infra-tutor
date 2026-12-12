@@ -24,9 +24,9 @@ export async function POST(req: Request) {
   if (!body.path) {
     return Response.json({ error: "path required" }, { status: 400 });
   }
-  if (!/\.(md|markdown)$/i.test(body.path)) {
+  if (!/\.(md|markdown|css)$/i.test(body.path)) {
     return Response.json(
-      { error: "only .md / .markdown files can be created" },
+      { error: "only .md / .markdown / .css files can be created" },
       { status: 400 },
     );
   }
@@ -49,8 +49,9 @@ export async function POST(req: Request) {
   // 父目录不存在就 mkdir -p
   await fs.mkdir(path.dirname(abs), { recursive: true });
 
-  const title = path.basename(body.path).replace(/\.(md|markdown)$/i, "");
-  const initial = body.content ?? `# ${title}\n\n`;
+  const isCss = /\.css$/i.test(body.path);
+  const title = path.basename(body.path).replace(/\.(md|markdown|css)$/i, "");
+  const initial = body.content ?? (isCss ? "" : `# ${title}\n\n`);
   await fs.writeFile(abs, initial, "utf-8");
   // 新建笔记后自动 commit + push 到 GitHub
   await syncPushNotes(`web: create ${body.path}`, repo.root);

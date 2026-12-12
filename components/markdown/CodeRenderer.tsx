@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Components } from "react-markdown";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useT } from "@/lib/i18n/context";
+import { MindMap } from "@/components/mindmap/MindMap";
 
 let seq = 0;
 let loading: Promise<MermaidAPI> | null = null;
@@ -91,6 +92,18 @@ export function MermaidDiagram({ code }: { code: string }) {
       className="mermaid-wrap overflow-x-auto my-4"
       dangerouslySetInnerHTML={{ __html: svg }}
     />
+  );
+}
+
+/** ```mindmap 内联导图块（只读渲染，内容变化即实时重绘） */
+export function MindMapBlock({ code }: { code: string }) {
+  return (
+    <div className="my-4 rounded-xl border border-zinc-200 dark:border-zinc-700 overflow-hidden bg-white dark:bg-zinc-950">
+      <div className="flex items-center gap-2 px-3 py-1.5 border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900/60 text-xs">
+        <span className="text-amber-600 font-medium">🗺 mindmap</span>
+      </div>
+      <MindMap text={code} className="h-[300px]" />
+    </div>
   );
 }
 
@@ -272,6 +285,9 @@ function buildCodeComponents(
       if (child?.props?.className?.includes("language-mermaid")) {
         return <>{children}</>;
       }
+      if (child?.props?.className?.includes("language-mindmap")) {
+        return <>{children}</>;
+      }
       const lang = extractLang(child?.props?.className);
       const line = node?.position?.start?.line ?? null;
       const jump = onJump && line != null ? () => onJump(line) : undefined;
@@ -290,6 +306,10 @@ function buildCodeComponents(
     code({ className, children, node: _node, ...codeRest }) {
       if (/language-mermaid\b/.test(className ?? "")) {
         return <MermaidDiagram code={String(children).replace(/\n$/, "")} />;
+      }
+      if (/language-mindmap\b/.test(className ?? "")) {
+        // ```mindmap 内联导图：内容即大纲，随草稿实时重渲染
+        return <MindMapBlock code={String(children).replace(/\n$/, "")} />;
       }
       if (className?.includes("language-")) {
         return (

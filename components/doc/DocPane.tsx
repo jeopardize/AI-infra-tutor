@@ -22,6 +22,15 @@ import { preprocessNote } from "@/lib/markdown/normalize";
 import { markdownCodeComponents, codeComponentsWithJump } from "@/components/markdown/CodeRenderer";
 import { PdfViewer } from "@/components/doc/PdfViewer";
 import { ImageLightbox, type ImageLightboxState } from "@/components/doc/ImageLightbox";
+import { MindMap } from "@/components/mindmap/MindMap";
+import { MindMapEmbed } from "@/components/mindmap/MindMapEmbed";
+import {
+  MINDMAP_EXT_RE,
+  defaultMindMapContent,
+  resolveLibraryPath,
+} from "@/lib/mindmap/outline";
+import { broadcastUpdate } from "@/lib/docs/live-events";
+import { TYPOGRAPHY_PATH } from "@/lib/typography";
 import { cacheGetJSON, cacheSetJSON } from "@/lib/docs/client-cache";
 import {
   Check,
@@ -33,8 +42,10 @@ import {
   Languages,
   ListTree,
   Loader2,
+  Network,
   Pencil,
   PenLine,
+  Plus,
   Save,
   Search,
   ChevronRight,
@@ -219,6 +230,9 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg)$/i;
 /** PDF：走 pdf.js 查看器（高亮/标注 + 文本层） */
 const PDF_EXT_RE = /\.pdf$/i;
 
+/** 纯文本（.css）：textarea 编辑，预览显示原始内容（typography.css 排版配置等） */
+const CSS_EXT_RE = /\.css$/i;
+
 /** 编辑器代码块语言候选（反馈：markdown 需要多种语法代码块输入） */
 const TAB_DRAG_TYPE = "application/x-doc-pane-tab";
 
@@ -243,6 +257,10 @@ export interface DocTab {
   image?: boolean;
   /** PDF 文件：走 PdfViewer（高亮/标注） */
   pdf?: boolean;
+  /** 思维导图（.mm.md）：预览为交互画布（可直接改），编辑为大纲文本 */
+  mindmap?: boolean;
+  /** 纯文本（.css）：无 markdown 渲染，直接编辑源码 */
+  plain?: boolean;
   data: DocReadResp | null;
   loading: boolean;
   err: string | null;
@@ -263,6 +281,8 @@ export function newDocTab(path: string): DocTab {
     path,
     image: IMAGE_EXT_RE.test(path),
     pdf: PDF_EXT_RE.test(path),
+    mindmap: MINDMAP_EXT_RE.test(path),
+    plain: CSS_EXT_RE.test(path),
     data: null,
     loading: false,
     err: null,
@@ -465,6 +485,13 @@ export function useDocTabs(options: {
           mtime: json.mtime!,
           bytes: json.bytes!,
         });
+        // 实时联动：导图保存 → 各处内嵌导图刷新；typography.css 保存 → 全站排版即时生效
+        if (MINDMAP_EXT_RE.test(path)) {
+          broadcastUpdate("mindmap", { path, repo: repo ?? null, mtime: json.mtime });
+        }
+        if (path === TYPOGRAPHY_PATH) {
+          broadcastUpdate("typography", { path, mtime: json.mtime });
+        }
         onSaved?.(activeTab.data.path, json.mtime!);
         setTimeout(() => updateTab(path, { saveMsg: null }), silent ? 1200 : 2000);
       } catch (e) {
@@ -973,9 +1000,10 @@ export function DocPane({
   }, [activePath, dirty, activeTab?.saving, save]);
 
   // 自动保存：编辑模式下每 5 秒静默保存（反馈：笔记保存默认 5s 一次；
-  // 打字会重置计时，等价于停顿 5s 后保存；autosave 只写本地不触发 git push）
+  // 打字会重置计时，等价于停顿 5s 后保存；autosave 只写本地不触发 git push）。
+  // 思维导图标签在预览（画布）模式下交互编辑同样参与自动保存。
   useEffect(() => {
-    if (activeTab?.mode !== "edit") return;
+    if (activeTab?.mode !== "edit" && !activeTab?.mindmap) return;
     const timer = setInterval(() => {
       if (dirty && !activeTab?.saving && activeTab?.data) void save({ silent: true });
     }, 5000);
@@ -1113,6 +1141,98 @@ export function DocPane({
     restoreCaretAfterEdit(caret);
   }
 
+  // ---------- 编辑器：插入思维导图引用（![导图](path.mm.md)，预览实时渲染） ----------
+
+  interface MindTreeRefNode {
+    name: string;
+    path: string;
+    children?: MindTreeRefNode[];
+  }
+
+  const [mmPickerOpen, setMmPickerOpen] = useState(false);
+  const [mmPickerFiles, setMmPickerFiles] = useState<{ path: string; name: string }[] | null>(null);
+  const [mmPickerBusy, setMmPickerBusy] = useState(false);
+  const [mmNewName, setMmNewName] = useState("");
+
+  /** 文档目录 → 目标文件的相对引用路径（与图片引用同规则） */
+  function relRefPath(dir: string, target: string): string {
+    const from = dir ? dir.split("/") : [];
+    const to = target.split("/");
+    let i = 0;
+    while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
+    const ups = from.length - i;
+    const rest = to.slice(i).join("/");
+    return ups === 0 ? rest : "../".repeat(ups) + rest;
+  }
+
+  function openMindPicker() {
+    setMmPickerOpen(true);
+    setMmPickerFiles(null);
+    setMmNewName("");
+    fetch(`/api/docs/tree${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`)
+      .then(async (r) => {
+        const j = (await r.json()) as { tree?: MindTreeRefNode };
+        const out: { path: string; name: string }[] = [];
+        const walk = (n: MindTreeRefNode) => {
+          if (n.children?.length) for (const c of n.children) walk(c);
+          else if (MINDMAP_EXT_RE.test(n.name)) out.push({ path: n.path, name: n.name });
+        };
+        if (j.tree) walk(j.tree);
+        setMmPickerFiles(out);
+      })
+      .catch(() => setMmPickerFiles([]));
+  }
+
+  /** 把导图引用插到光标处 */
+  function insertMindMapRef(target: string) {
+    const ta = draftRef.current;
+    if (!ta || !activeTab) return;
+    const rel = relRefPath(activeTab.data?.dir ?? "", target);
+    const alt = (target.split("/").pop() ?? "mindmap").replace(/\.mm\.md$/i, "");
+    const md = `![${alt}](${rel})`;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const head = activeTab.draft.slice(0, start);
+    const tail = activeTab.draft.slice(end);
+    const pad = head && !head.endsWith("\n") ? "\n\n" : "";
+    const tailPad = tail && !tail.startsWith("\n") ? "\n" : "";
+    const next = head + pad + md + tailPad + tail;
+    updateTab(activeTab.path, { draft: next });
+    restoreCaretAfterEdit(start + pad.length + md.length + tailPad.length);
+    setMmPickerOpen(false);
+  }
+
+  /** 新建导图（当前文档目录）并插入引用 */
+  async function createMindMapAndInsert() {
+    if (!activeTab?.data || mmPickerBusy) return;
+    const input = mmNewName.trim() || "新导图";
+    const name = MINDMAP_EXT_RE.test(input) ? input : `${input}.mm.md`;
+    const dir = activeTab.data.dir;
+    const full = dir ? `${dir}/${name}` : name;
+    setMmPickerBusy(true);
+    try {
+      const r = await fetch("/api/docs/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path: full,
+          content: defaultMindMapContent(input.replace(/\.mm\.md$/i, "")),
+          repo: repo ?? undefined,
+        }),
+      });
+      const j = (await r.json()) as { error?: string };
+      if (!r.ok) {
+        alert(t.docDrawer.mmCreateFailed(j.error ?? r.statusText));
+        return;
+      }
+      insertMindMapRef(full);
+    } catch (e) {
+      alert(t.docDrawer.mmCreateFailed((e as Error).message));
+    } finally {
+      setMmPickerBusy(false);
+    }
+  }
+
   // ---------- 编辑器：红笔/蓝笔批注（反馈：md 笔记批注快速切换字色） ----------
   /** 语法 %%r:文字%% / %%b:文字%%（remarkPens 渲染）；开启笔后输入即带色、选中文字一键换色 */
   const PEN_OPEN = { r: "%%r:", b: "%%b:" } as const;
@@ -1241,6 +1361,62 @@ export function DocPane({
       const scrollTop = ta.scrollTop;
       updateTab(activeTab.path, { draft: next });
       pendingCaretRef.current = { pos: caret, sel: caret, scrollTop };
+      return;
+    }
+
+    // ---------- 思维导图大纲编辑：Enter 保持缩进续行；Tab/Shift+Tab = ±2 空格层级 ----------
+    if (activeTab.mindmap) {
+      if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && s === end) {
+        e.preventDefault();
+        const lineStart = value.lastIndexOf("\n", s - 1) + 1;
+        const cur = value.slice(lineStart, s);
+        const indent = cur.match(/^[ \t]*/)?.[0] ?? "";
+        if (!cur.trim()) {
+          // 空行回车：退一级（删 2 格缩进）
+          const cut = Math.min(2, indent.length);
+          if (!cut) return;
+          const next = value.slice(0, lineStart) + value.slice(lineStart + cut);
+          updateTab(activeTab.path, { draft: next });
+          pendingCaretRef.current = { pos: lineStart, sel: lineStart };
+          return;
+        }
+        const next = value.slice(0, s) + "\n" + indent + value.slice(end);
+        const caret = s + 1 + indent.length;
+        updateTab(activeTab.path, { draft: next });
+        pendingCaretRef.current = { pos: caret, sel: caret };
+        return;
+      }
+      if (e.key === "Tab" || ((e.metaKey || e.ctrlKey) && (e.key === "[" || e.key === "]"))) {
+        e.preventDefault();
+        const outdent = e.key === "Tab" ? e.shiftKey : e.key === "[";
+        const lineStart = value.lastIndexOf("\n", s - 1) + 1;
+        if (outdent) {
+          const lead = value.slice(lineStart).match(/^ {1,2}/);
+          if (!lead) return;
+          const cut = lead[0].length;
+          const next = value.slice(0, lineStart) + value.slice(lineStart + cut);
+          updateTab(activeTab.path, { draft: next });
+          pendingCaretRef.current = {
+            pos: Math.max(lineStart, s - cut),
+            sel: Math.max(lineStart, end - cut),
+          };
+          return;
+        }
+        if (s !== end) {
+          const lineEndIdx = value.indexOf("\n", Math.max(end - 1, s));
+          const segEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
+          const rows = value.slice(lineStart, segEnd).split("\n").length;
+          const lines = value.slice(lineStart, segEnd).split("\n").map((l) => "  " + l);
+          const next = value.slice(0, lineStart) + lines.join("\n") + value.slice(segEnd);
+          updateTab(activeTab.path, { draft: next });
+          pendingCaretRef.current = { pos: s + 2, sel: end + rows * 2 };
+          return;
+        }
+        const next = value.slice(0, s) + "  " + value.slice(end);
+        updateTab(activeTab.path, { draft: next });
+        pendingCaretRef.current = { pos: s + 2, sel: s + 2 };
+        return;
+      }
       return;
     }
 
@@ -1638,19 +1814,37 @@ export function DocPane({
               </>
             ) : (
               <>
-                <button
-                  onClick={translateDoc}
-                  disabled={activeTab.translating}
-                  title={t.docDrawer.translateBtn}
-                  className="px-2.5 py-1 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1 disabled:opacity-50"
-                >
-                  {activeTab.translating ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Languages className="w-3.5 h-3.5" />
-                  )}
-                  {activeTab.translating ? t.docDrawer.translating : t.docDrawer.translateBtn}
-                </button>
+                {/* 导图画布模式交互编辑也算草稿：可保存 */}
+                {activeTab.mindmap && (
+                  <button
+                    onClick={() => save()}
+                    disabled={!dirty || activeTab.saving}
+                    title="Cmd/Ctrl+S"
+                    className="px-2.5 py-1 text-xs rounded-md bg-emerald-600 text-white disabled:opacity-40 hover:bg-emerald-700 flex items-center gap-1"
+                  >
+                    {activeTab.saving ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    {t.common.save}
+                  </button>
+                )}
+                {!activeTab.mindmap && !activeTab.plain && (
+                  <button
+                    onClick={translateDoc}
+                    disabled={activeTab.translating}
+                    title={t.docDrawer.translateBtn}
+                    className="px-2.5 py-1 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1 disabled:opacity-50"
+                  >
+                    {activeTab.translating ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Languages className="w-3.5 h-3.5" />
+                    )}
+                    {activeTab.translating ? t.docDrawer.translating : t.docDrawer.translateBtn}
+                  </button>
+                )}
                 <button
                   onClick={() => updateTab(activeTab.path, { mode: "edit" })}
                   className="px-2.5 py-1 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1"
@@ -1848,7 +2042,7 @@ export function DocPane({
           ) : null,
         )}
 
-        {/* markdown 预览标签：常驻栈 */}
+        {/* 预览标签：常驻栈（markdown / 导图画布 / 纯文本） */}
         {tabs.map((tb) =>
           tb.data && tb.mode === "preview" ? (
             <div
@@ -1863,23 +2057,44 @@ export function DocPane({
               }
               aria-hidden={tb.path !== activePath}
             >
-              <div className="p-5">
-                {(tb.transView ? tb.translated ?? "" : tb.data.content).trim() === "" ? (
-                  <div className="text-zinc-400 italic">
-                    {t.docDrawer.emptyContent}
-                  </div>
-                ) : (
-                  <div className="prose-tutor">
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm, remarkMath, remarkBreaks, remarkHighlight, remarkPens, remarkCallouts]}
-                      rehypePlugins={[rehypeHighlight, rehypeKatex, rehypeFigDefs]}
-                       components={buildMarkdownComponents(rewriteAsset, undefined, openImage)}
-                    >
-                      {preprocessNote(tb.transView ? tb.translated ?? "" : tb.data.content)}
-                    </ReactMarkdown>
-                  </div>
-                )}
-              </div>
+              {tb.mindmap ? (
+                /* 导图画布：交互编辑（双击改名/Tab 加子级…），改动写入草稿并参与自动保存 */
+                <MindMap
+                  text={tb.draft}
+                  editable
+                  onTextChange={(t) => updateTab(tb.path, { draft: t })}
+                  className="h-full"
+                />
+              ) : tb.plain ? (
+                <div className="p-5">
+                  {tb.path === TYPOGRAPHY_PATH && (
+                    <div className="mb-3 text-xs text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 rounded-lg px-3 py-2">
+                      {t.docDrawer.typographyHint}
+                    </div>
+                  )}
+                  <pre className="text-xs leading-relaxed whitespace-pre-wrap font-mono text-zinc-700 dark:text-zinc-300">
+                    {tb.data.content}
+                  </pre>
+                </div>
+              ) : (
+                <div className="p-5">
+                  {(tb.transView ? tb.translated ?? "" : tb.data.content).trim() === "" ? (
+                    <div className="text-zinc-400 italic">
+                      {t.docDrawer.emptyContent}
+                    </div>
+                  ) : (
+                    <div className="prose-tutor">
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm, remarkMath, remarkBreaks, remarkHighlight, remarkPens, remarkCallouts]}
+                        rehypePlugins={[rehypeHighlight, rehypeKatex, rehypeFigDefs]}
+                        components={buildMarkdownComponents(rewriteAsset, undefined, openImage, repo, baseDir)}
+                      >
+                        {preprocessNote(tb.transView ? tb.translated ?? "" : tb.data.content)}
+                      </ReactMarkdown>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : null,
         )}
@@ -1898,8 +2113,17 @@ export function DocPane({
                   }
                   aria-hidden={!isActive}
                 >
-                  {/* 编辑工具条：插入多语法代码块（反馈：markdown 缺少代码块输入） */}
+                  {/* 编辑工具条：md=插入/批注；导图=大纲提示；纯文本(.css)=无 */}
+                  {!tb.plain && (
                   <div className="flex items-center gap-1.5 px-4 py-1 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 text-xs shrink-0">
+                    {tb.mindmap && (
+                      <span className="text-[11px] text-zinc-500 truncate flex items-center gap-1.5">
+                        <Network className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                        {t.docDrawer.mmOutlineHint}
+                      </span>
+                    )}
+                    {!tb.mindmap && (
+                      <>
                     <Code className="w-3.5 h-3.5 text-zinc-400" />
                     <select
                       value={codeLang}
@@ -1923,6 +2147,15 @@ export function DocPane({
                       className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       {t.docDrawer.insertTable}
+                    </button>
+                    {/* 插入思维导图引用（反馈：导图文件可嵌进 md 笔记实时渲染） */}
+                    <button
+                      onClick={() => openMindPicker()}
+                      title={t.docDrawer.insertMindMap}
+                      className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1"
+                    >
+                      <Network className="w-3.5 h-3.5 text-amber-600" />
+                      <span className="hidden sm:inline">{t.docDrawer.insertMindMap}</span>
                     </button>
                     {/* 红笔/蓝笔批注（反馈：md 批注快速切换字色）：
                         选中文字点击即一键换色；无选中则开启后直接输入即带色，Esc 或再点一次结束 */}
@@ -1952,6 +2185,8 @@ export function DocPane({
                         <PenLine className="w-3.5 h-3.5 text-blue-600" />
                       </button>
                     </span>
+                      </>
+                    )}
                     {/* 实时预览开关（反馈：编辑时插入的图片要立即可见） */}
                     <button
                       onClick={() => setLivePreview((v) => !v)}
@@ -1965,6 +2200,7 @@ export function DocPane({
                       {t.docDrawer.autoSaved} 5s
                     </span>
                   </div>
+                  )}
                   <div className="flex-1 flex min-h-0">
                     <textarea
                       ref={isActive ? draftRef : undefined}
@@ -1977,20 +2213,28 @@ export function DocPane({
                       className="flex-1 min-w-0 min-h-[280px] p-4 sm:p-5 text-[16px] sm:text-sm font-mono leading-relaxed bg-transparent outline-none resize-none"
                       placeholder=""
                     />
-                    {isActive && livePreview && (
+                    {isActive && livePreview && !tb.plain && (
                       <div
                         ref={previewRef}
-                        className="hidden md:block w-1/2 min-w-0 overflow-y-auto border-l border-zinc-200 dark:border-zinc-800 p-4 bg-white dark:bg-zinc-950"
+                        className={
+                          "hidden md:block w-1/2 min-w-0 overflow-y-auto border-l border-zinc-200 dark:border-zinc-800 " +
+                          (tb.mindmap ? "" : "p-4 bg-white dark:bg-zinc-950")
+                        }
                       >
-                        <div className="prose-tutor">
-                          <ReactMarkdown
-                            remarkPlugins={[remarkGfm, remarkMath, remarkBreaks, remarkHighlight, remarkPens, remarkCallouts]}
-                            rehypePlugins={[rehypeHighlight, rehypeKatex, rehypeFigDefs]}
-                             components={buildMarkdownComponents(rewriteAsset, jumpToEditLine, openImage)}
-                          >
-                            {preprocessNote(previewDraft)}
-                          </ReactMarkdown>
-                        </div>
+                        {tb.mindmap ? (
+                          /* 导图编辑实时预览：大纲文本 → 画布即时重绘 */
+                          <MindMap text={previewDraft} className="h-full" />
+                        ) : (
+                          <div className="prose-tutor">
+                            <ReactMarkdown
+                              remarkPlugins={[remarkGfm, remarkMath, remarkBreaks, remarkHighlight, remarkPens, remarkCallouts]}
+                              rehypePlugins={[rehypeHighlight, rehypeKatex, rehypeFigDefs]}
+                              components={buildMarkdownComponents(rewriteAsset, jumpToEditLine, openImage, repo, baseDir)}
+                            >
+                              {preprocessNote(previewDraft)}
+                            </ReactMarkdown>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2011,6 +2255,73 @@ export function DocPane({
           </span>
           <span>{t.docDrawer.updatedAt(new Date(activeTab.data.mtime).toLocaleString())}</span>
         </footer>
+      )}
+
+      {/* 插入思维导图选择器：引用已有 .mm.md 或新建 */}
+      {mmPickerOpen && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setMmPickerOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="text-sm font-semibold flex items-center gap-1.5">
+              <Network className="w-4 h-4 text-amber-600" /> {t.docDrawer.mmPickerTitle}
+            </h2>
+            {mmPickerFiles === null ? (
+              <div className="text-xs text-zinc-500 flex items-center gap-2 py-4 justify-center">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t.docDrawer.loading}
+              </div>
+            ) : mmPickerFiles.length === 0 ? (
+              <div className="text-xs text-zinc-400 italic py-2 text-center">
+                {t.docDrawer.mmPickerEmpty}
+              </div>
+            ) : (
+              <div className="max-h-64 overflow-y-auto border border-zinc-200 dark:border-zinc-700 rounded-lg divide-y divide-zinc-100 dark:divide-zinc-800">
+                {mmPickerFiles.map((f) => (
+                  <button
+                    key={f.path}
+                    onClick={() => insertMindMapRef(f.path)}
+                    className="w-full text-left px-3 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                      <Network className="w-3 h-3 text-amber-600 shrink-0" />
+                      {f.name}
+                    </div>
+                    <div className="text-[10px] text-zinc-400 truncate font-mono">{f.path}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="border-t border-zinc-200 dark:border-zinc-800 pt-3 flex items-center gap-1.5">
+              <input
+                value={mmNewName}
+                onChange={(e) => setMmNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !mmPickerBusy) void createMindMapAndInsert();
+                }}
+                placeholder={t.docDrawer.mmNewPlaceholder}
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-sm rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 outline-none focus:border-blue-500"
+              />
+              <button
+                onClick={() => void createMindMapAndInsert()}
+                disabled={mmPickerBusy}
+                className="px-3 py-1.5 text-xs rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 flex items-center gap-1.5 shrink-0"
+              >
+                {mmPickerBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                {t.docDrawer.mmCreateBtn}
+              </button>
+            </div>
+            <button
+              onClick={() => setMmPickerOpen(false)}
+              className="w-full py-1.5 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              {t.common.close}
+            </button>
+          </div>
+        </div>
       )}
 
       {/* 图片 lightbox：点开预览 / 调宽度 / 固定桌面（反馈） */}
@@ -2052,6 +2363,10 @@ function buildMarkdownComponents(
   jumpToEdit?: (line: number) => void,
   /** 传入时：点击图片打开 lightbox（反馈：图片可点开、调大小、固定桌面） */
   onOpenImage?: (st: ImageLightboxState) => void,
+  /** 多仓库标识：导图内嵌读取时区分仓库 */
+  repo?: string | null,
+  /** 当前文档所在目录：解析 ![导图](相对路径.mm.md) 引用 */
+  baseDir?: string,
 ): Components {
   let headingIdx = -1;
   const heading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
@@ -2098,6 +2413,13 @@ function buildMarkdownComponents(
     h5: heading("h5"),
     h6: heading("h6"),
     img: ({ src, alt, title, ...rest }) => {
+      // 导图文件引用：![导图](path/to.mm.md) → 内嵌实时渲染（保存后自动刷新）
+      if (typeof src === "string" && MINDMAP_EXT_RE.test(src)) {
+        const libPath = resolveLibraryPath(src, baseDir ?? "");
+        if (libPath) {
+          return <MindMapEmbed path={libPath} repo={repo ?? null} name={alt || undefined} />;
+        }
+      }
       // title 为纯数字/带 px → 指定显示宽度（反馈：图片插入后过大，宽度可调）
       // 语法：![alt](src "600") 或 ![alt](src "600px")
       const wMatch =

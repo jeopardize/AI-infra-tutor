@@ -34,6 +34,9 @@ export interface Dict {
     bank: string;
     resume: string;
     feedback: string;
+    settings: string;
+    avatarHint: string;
+    hoverExpand: string;
   };
 
   // -------- feedback --------
@@ -242,6 +245,11 @@ export interface Dict {
     splitBtn: string;
     splitHint: string;
     splitPlaceholder: string;
+    // 思维导图（.mm.md）
+    menuNewMindMap: string;
+    newMindMapPrompt: (parent: string) => string;
+    mindBadge: string;
+    uploadAcceptTitle: string;
   };
 
   // -------- DocDrawer --------
@@ -322,6 +330,26 @@ export interface Dict {
     mdFind: string;
     mdFindPlaceholder: string;
     livePreview: string;
+    // 思维导图
+    mmAddChild: string;
+    mmAddSibling: string;
+    mmDeleteNode: string;
+    mmFit: string;
+    mmCollapse: string;
+    mmExpand: string;
+    mmHint: string;
+    mmEmptyHint: string;
+    mmEmptyRoot: string;
+    mmOpenEdit: string;
+    mmLoadFailed: (path: string) => string;
+    mmOutlineHint: string;
+    insertMindMap: string;
+    mmPickerTitle: string;
+    mmPickerEmpty: string;
+    mmNewPlaceholder: string;
+    mmCreateBtn: string;
+    mmCreateFailed: (e: string) => string;
+    typographyHint: string;
     // 网页翻译
     translateBtn: string;
     translating: string;
@@ -329,6 +357,49 @@ export interface Dict {
     translatedView: string;
     translateFailed: (e: string) => string;
     translateHint: string;
+  };
+
+  // -------- settings（设置页：头像下拉进入） --------
+  settings: {
+    title: string;
+    subtitle: string;
+    loading: string;
+    saveFailed: (e: string) => string;
+    common: { save: string };
+    // MD 排版
+    typoTitle: string;
+    typoDesc: string;
+    typoEmptyHint: string;
+    typoSaved: string;
+    typoReset: string;
+    typoDirtyHint: string;
+    typoCleanHint: string;
+    // 简历
+    resumeTitle: string;
+    resumeDesc: string;
+    resumeOpen: string;
+    resumeEmpty: string;
+    resumeWorks: (n: number) => string;
+    // 笔记库
+    libTitle: string;
+    libDesc: string;
+    libEmpty: string;
+    libMissing: string;
+    libManage: string;
+    libPathLabel: string;
+    // API Key / 模型
+    apiTitle: string;
+    apiDesc: string;
+    apiAuthToken: string;
+    apiApiKey: string;
+    apiBaseUrl: string;
+    apiModel: string;
+    apiFastModel: string;
+    apiKeepHint: string;
+    apiNotSet: string;
+    apiSaved: string;
+    apiNothingToSave: string;
+    dataDirLabel: string;
   };
 
   // -------- question bank --------
@@ -457,6 +528,9 @@ const zh: Dict = {
     bank: "题库",
     resume: "简历",
     feedback: "反馈",
+    settings: "设置",
+    avatarHint: "账户与设置",
+    hoverExpand: "悬浮展开菜单",
   },
   feedback: {
     title: "意见反馈",
@@ -653,6 +727,10 @@ const zh: Dict = {
     splitBtn: "分屏",
     splitHint: "分屏：左右两栏对照阅读（md/pdf/图片任意组合），点击分栏切换聚焦，目录树打开的文件进入聚焦栏",
     splitPlaceholder: "分屏右侧：点击此处聚焦，再在目录树点击文件打开到这一栏（支持 md / pdf / 图片）",
+    menuNewMindMap: "新建思维导图",
+    newMindMapPrompt: (parent) => `在「${parent || "(根)"}」下新建思维导图。名称（自动补 .mm.md）：`,
+    mindBadge: "导图",
+    uploadAcceptTitle: "上传 PDF / .xmind 思维导图（自动转为 .mm.md）/ .mm.md，也可直接拖到目录树",
   },
   docDrawer: {
     headerLabel: (dir) => `📚 我的笔记 · ${dir || ""}`,
@@ -730,12 +808,68 @@ const zh: Dict = {
     mdFind: "搜索",
     mdFindPlaceholder: "在当前笔记中搜索…",
     livePreview: "实时预览",
+    mmAddChild: "新增子节点（选中后 Tab，画布上双击可重命名）",
+    mmAddSibling: "新增同级节点（选中后 Enter）",
+    mmDeleteNode: "删除节点（选中后 Delete）",
+    mmFit: "视图回到中心",
+    mmCollapse: "折叠分支",
+    mmExpand: "展开分支",
+    mmHint: "双击节点重命名 · Tab/Enter 加子级/同级 · Delete 删除 · 拖拽平移 · 滚轮缩放",
+    mmEmptyHint: "空导图：双击中心主题开始编辑（或切到「编辑」模式输入大纲）",
+    mmEmptyRoot: "中心主题",
+    mmOpenEdit: "打开编辑",
+    mmLoadFailed: (path) => `导图加载失败 ${path}`,
+    mmOutlineHint: "一行一个节点，每级缩进 2 空格；右侧实时渲染导图",
+    insertMindMap: "插入导图",
+    mmPickerTitle: "插入思维导图（引用 .mm.md 文件，实时渲染）",
+    mmPickerEmpty: "笔记库还没有 .mm.md 导图，可在下方直接新建",
+    mmNewPlaceholder: "新导图名称（保存到当前笔记目录）",
+    mmCreateBtn: "新建并插入",
+    mmCreateFailed: (e) => `新建导图失败：${e}`,
+    typographyHint: "这是全站 markdown 排版配置：保存后立即生效（设置页可可视化编辑此文件）",
     translateBtn: "翻译",
     translating: "翻译中…",
     originalView: "原文",
     translatedView: "译文",
     translateFailed: (e) => `翻译失败：${e}`,
     translateHint: "机器翻译仅供参考（代码块保持原样）",
+  },
+  settings: {
+    title: "设置",
+    subtitle: "Markdown 排版、简历、笔记库与 API Key 集中管理；修改即时生效。",
+    loading: "加载中…",
+    saveFailed: (e) => `保存失败：${e}`,
+    common: { save: "保存" },
+    typoTitle: "MD 笔记排版（typography.css）",
+    typoDesc: "类似 Typora 的 user.css：调整 markdown 渲染的字体、字号、行高；编辑时右侧实时预览，保存后对全站笔记生效。",
+    typoEmptyHint: "尚未创建排版配置。当前展示默认模板，保存后会写入笔记库根目录 typography.css。",
+    typoSaved: "已保存，全站 markdown 排版已更新",
+    typoReset: "重置为默认模板",
+    typoDirtyHint: "有未保存修改（当前仅本页预览生效）",
+    typoCleanHint: "已与保存内容一致",
+    resumeTitle: "简历",
+    resumeDesc: "编辑你的简历内容与排版；面试记录会自动引用。",
+    resumeOpen: "打开简历编辑器",
+    resumeEmpty: "尚未填写简历",
+    resumeWorks: (n) => `工作经历 ${n} 段`,
+    libTitle: "笔记库管理",
+    libDesc: "当前挂载的 git 笔记仓库；完整管理（新增/删除/拉取）在笔记库页进行。",
+    libEmpty: "暂无仓库，请到笔记库页添加。",
+    libMissing: "目录缺失",
+    libManage: "打开笔记库",
+    libPathLabel: "笔记库路径（KNOWLEDGE_LIBRARY_PATH）",
+    apiTitle: "API Key 与模型",
+    apiDesc: "保存在项目根目录 .env.local（与手动编辑等效），保存后立即生效、无需重启。",
+    apiAuthToken: "Claude Auth Token（与 API Key 二选一）",
+    apiApiKey: "Claude API Key",
+    apiBaseUrl: "自定义 API 端点（官方 API 留空）",
+    apiModel: "模型名称",
+    apiFastModel: "快速模型名称",
+    apiKeepHint: "留空表示不修改",
+    apiNotSet: "未设置",
+    apiSaved: "配置已保存并即时生效",
+    apiNothingToSave: "没有填写任何要保存的配置",
+    dataDirLabel: "数据目录",
   },
   bank: {
     title: "题库管理",
@@ -860,6 +994,9 @@ const en: Dict = {
     bank: "Question Bank",
     resume: "Resume",
     feedback: "Feedback",
+    settings: "Settings",
+    avatarHint: "Account & settings",
+    hoverExpand: "Hover to expand",
   },
   feedback: {
     title: "Feedback",
@@ -1076,6 +1213,10 @@ const en: Dict = {
     splitBtn: "Split",
     splitHint: "Split view: side-by-side reading (md/pdf/images in any combo); click a pane to focus it, files opened from the tree go to the focused pane",
     splitPlaceholder: "Split right pane: click here to focus, then open a file from the tree into this pane (md / pdf / images)",
+    menuNewMindMap: "New mind map",
+    newMindMapPrompt: (parent) => `Create a mind map under "${parent || "(root)"}". Name (auto-appends .mm.md):`,
+    mindBadge: "map",
+    uploadAcceptTitle: "Upload PDF / .xmind mind map (auto-converted to .mm.md) / .mm.md; drag onto the tree also works",
   },
   docDrawer: {
     headerLabel: (dir) => `📚 My Notes · ${dir || ""}`,
@@ -1154,12 +1295,68 @@ const en: Dict = {
     mdFind: "Find",
     mdFindPlaceholder: "Search in this note…",
     livePreview: "Live preview",
+    mmAddChild: "Add child node (Tab once selected; double-click to rename)",
+    mmAddSibling: "Add sibling node (Enter once selected)",
+    mmDeleteNode: "Delete node (Delete once selected)",
+    mmFit: "Recenter view",
+    mmCollapse: "Collapse branch",
+    mmExpand: "Expand branch",
+    mmHint: "Double-click to rename · Tab/Enter add child/sibling · Delete removes · drag to pan · wheel to zoom",
+    mmEmptyHint: "Empty map: double-click the central topic to start (or switch to Edit and type the outline)",
+    mmEmptyRoot: "Central topic",
+    mmOpenEdit: "Open & edit",
+    mmLoadFailed: (path) => `Failed to load mind map ${path}`,
+    mmOutlineHint: "One node per line, 2-space indent per level; live-rendered on the right",
+    insertMindMap: "Insert map",
+    mmPickerTitle: "Insert a mind map (references a .mm.md file, rendered live)",
+    mmPickerEmpty: "No .mm.md maps in the library yet — create one below",
+    mmNewPlaceholder: "New map name (saved next to the current note)",
+    mmCreateBtn: "Create & insert",
+    mmCreateFailed: (e) => `Failed to create mind map: ${e}`,
+    typographyHint: "This is the app-wide markdown typography config: changes apply live once saved (editable visually in Settings)",
     translateBtn: "Translate",
     translating: "Translating…",
     originalView: "Original",
     translatedView: "Translation",
     translateFailed: (e) => `Translation failed: ${e}`,
     translateHint: "Machine translation for reference only (code blocks kept as-is)",
+  },
+  settings: {
+    title: "Settings",
+    subtitle: "Markdown typography, resume, notes libraries and API keys in one place; changes apply immediately.",
+    loading: "Loading…",
+    saveFailed: (e) => `Save failed: ${e}`,
+    common: { save: "Save" },
+    typoTitle: "MD note typography (typography.css)",
+    typoDesc: "Like Typora's user.css: tune fonts, sizes and line-height of markdown rendering; live preview while editing, applies app-wide once saved.",
+    typoEmptyHint: "No typography config yet. The default template is shown; saving writes typography.css to the library root.",
+    typoSaved: "Saved — app-wide markdown typography updated",
+    typoReset: "Reset to default template",
+    typoDirtyHint: "Unsaved changes (preview applies only on this page)",
+    typoCleanHint: "In sync with the saved file",
+    resumeTitle: "Resume",
+    resumeDesc: "Edit your resume content and layout; interview records reference it automatically.",
+    resumeOpen: "Open resume editor",
+    resumeEmpty: "Resume not filled in yet",
+    resumeWorks: (n) => `${n} work experience entries`,
+    libTitle: "Notes libraries",
+    libDesc: "Mounted git note repositories; full management (add/delete/pull) lives on the Library page.",
+    libEmpty: "No repositories yet — add one on the Library page.",
+    libMissing: "missing dir",
+    libManage: "Open Library",
+    libPathLabel: "Library path (KNOWLEDGE_LIBRARY_PATH)",
+    apiTitle: "API key & model",
+    apiDesc: "Stored in .env.local at the project root (equivalent to editing it manually); applies immediately, no restart needed.",
+    apiAuthToken: "Claude auth token (either this or the API key)",
+    apiApiKey: "Claude API key",
+    apiBaseUrl: "Custom API endpoint (leave empty for official API)",
+    apiModel: "Model name",
+    apiFastModel: "Fast model name",
+    apiKeepHint: "Leave empty to keep unchanged",
+    apiNotSet: "not set",
+    apiSaved: "Saved and applied",
+    apiNothingToSave: "Nothing filled in to save",
+    dataDirLabel: "Data dir",
   },
   bank: {
     title: "Question Bank",

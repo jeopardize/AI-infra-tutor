@@ -15,6 +15,8 @@ import {
   FolderPlus,
   Image as ImageIcon,
   Loader2,
+  Network,
+  Palette,
   Pencil,
   PanelLeft,
   Search,
@@ -27,6 +29,7 @@ import {
 import { DocPane, type DocPaneApi } from "@/components/doc/DocPane";
 import { useT } from "@/lib/i18n/context";
 import { cacheGetJSON, cacheSetJSON } from "@/lib/docs/client-cache";
+import { MINDMAP_EXT_RE, defaultMindMapContent } from "@/lib/mindmap/outline";
 
 interface DocNode {
   name: string;
@@ -406,6 +409,19 @@ export default function LibraryPage() {
     else setOpenPath(p);
   }
 
+  // 内嵌导图的「打开编辑」请求 → 在聚焦分栏打开对应文件
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const d = (e as CustomEvent).detail as { path?: string; repo?: string | null } | null;
+      if (!d?.path) return;
+      if (d.repo && repoId && d.repo !== repoId) return;
+      openDoc(d.path);
+    };
+    window.addEventListener("live:mindmap:open", onOpen);
+    return () => window.removeEventListener("live:mindmap:open", onOpen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoId, splitOpen, focused]);
+
   // ---------- 多仓库：列表/进出/新增/删除 ----------
 
   /** 进入某个仓库（目录树按其根展示） */
@@ -754,6 +770,34 @@ export default function LibraryPage() {
     openDoc(fullPath); // 自动打开编辑
   }
 
+  /** 新建思维导图（.mm.md 缩进大纲）：创建后直接进入导图画布 */
+  async function createMindMap(parentPath: string) {
+    const name = window.prompt(t.library.newMindMapPrompt(parentPath));
+    if (!name) return;
+    if (/[\\/<>:"|?*\0]/.test(name)) {
+      alert(t.library.invalidFilename);
+      return;
+    }
+    const filename = MINDMAP_EXT_RE.test(name) ? name : `${name}.mm.md`;
+    const fullPath = parentPath ? `${parentPath}/${filename}` : filename;
+    const r = await fetch("/api/docs/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: fullPath,
+        content: defaultMindMapContent(name.replace(/\.mm\.md$/i, "")),
+        repo: repoId,
+      }),
+    });
+    const json = (await r.json()) as { error?: string };
+    if (!r.ok) {
+      alert(t.library.createFailed(json.error ?? "unknown"));
+      return;
+    }
+    load();
+    openDoc(fullPath);
+  }
+
   async function createDir(parentPath: string) {
     const name = window.prompt(t.library.newDirPrompt(parentPath));
     if (!name) return;
@@ -807,7 +851,7 @@ export default function LibraryPage() {
   // ---------- 仓库选择页：进笔记库先选仓库；这里同时提供新增/删除仓库 ----------
   if (!repoId) {
     return (
-      <div className="h-[calc(100dvh-3.5rem)] overflow-y-auto">
+      <div className="h-[calc(100dvh-var(--nav-h,3.5rem))] overflow-y-auto">
         <div className="max-w-2xl mx-auto px-4 py-8 space-y-6">
           <div>
             <h1 className="text-lg font-bold flex items-center gap-2">
@@ -925,7 +969,7 @@ export default function LibraryPage() {
   }
 
   return (
-    <div className="h-[calc(100dvh-3.5rem)] flex flex-col overflow-hidden">
+    <div className="h-[calc(100dvh-var(--nav-h,3.5rem))] flex flex-col overflow-hidden">
       {/* 顶部工具条 */}
       <div className="flex items-center justify-between px-4 py-2 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
@@ -968,7 +1012,7 @@ export default function LibraryPage() {
           <input
             ref={uploadInputRef}
             type="file"
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,.xmind,.mm.md"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -979,7 +1023,7 @@ export default function LibraryPage() {
           />
           <button
             onClick={() => uploadInputRef.current?.click()}
-            title="上传 PDF（或将 PDF 拖到目录树的文件夹上）"
+            title={t.library.uploadAcceptTitle}
             className="px-2.5 py-1.5 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1"
           >
             <FileUp className="w-3.5 h-3.5" /> 上传
@@ -1298,6 +1342,12 @@ export default function LibraryPage() {
                 >
                   <FolderPlus className="w-3.5 h-3.5 text-amber-600" /> {t.library.menuNewDir}
                 </button>
+                <button
+                  className="w-full text-left px-3 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                  onClick={() => { setMenu(null); createMindMap(menu.node.path); }}
+                >
+                  <Network className="w-3.5 h-3.5 text-amber-600" /> {t.library.menuNewMindMap}
+                </button>
                 <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
               </>
             )}
@@ -1430,8 +1480,11 @@ function Tree({
     const isImg = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"].includes(
       node.ext ?? "",
     );
-    // 图片可打开预览（反馈：图片文件支持重命名/删除，可打开是基础交互）
-    const openable = isMd || isPdf || isImg;
+    const isMind = MINDMAP_EXT_RE.test(node.name);
+    const isCss = node.ext === ".css";
+    // 图片可打开预览（反馈：图片文件支持重命名/删除，可打开是基础交互）；
+    // .css（typography.css 排版配置）与 .mm.md 导图同样可打开编辑
+    const openable = isMd || isPdf || isImg || isCss;
     return (
       <button
         onClick={() => openable && onOpen(node.path)}
@@ -1453,10 +1506,16 @@ function Tree({
       >
         {isImg ? (
           <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+        ) : isMind ? (
+          <Network className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+        ) : isCss ? (
+          <Palette className="w-3.5 h-3.5 shrink-0 text-sky-500" />
         ) : (
           <FileText className="w-3.5 h-3.5 shrink-0" />
         )}
         <span className="truncate">{node.name}</span>
+        {isMind && <span className="text-[10px] text-amber-500 shrink-0">{t.library.mindBadge}</span>}
+        {isCss && <span className="text-[10px] text-sky-500 shrink-0">css</span>}
         {isImg && <span className="text-[10px] text-zinc-400">img</span>}
         {isPdf && <span className="text-[10px] text-rose-400">pdf</span>}
         {openable && <span className="flex-1" />}
