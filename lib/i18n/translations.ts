@@ -250,6 +250,11 @@ export interface Dict {
     newMindMapPrompt: (parent: string) => string;
     mindBadge: string;
     uploadAcceptTitle: string;
+    // 右键复制路径（反馈：md 引用文件时路径容易写错）
+    menuCopyPath: string;
+    menuCopyRelPath: string;
+    copiedToast: (text: string) => string;
+    copyFailed: string;
   };
 
   // -------- DocDrawer --------
@@ -731,6 +736,10 @@ const zh: Dict = {
     newMindMapPrompt: (parent) => `在「${parent || "(根)"}」下新建思维导图。名称（自动补 .mm.md）：`,
     mindBadge: "导图",
     uploadAcceptTitle: "上传 PDF / .xmind 思维导图（自动转为 .mm.md）/ .mm.md，也可直接拖到目录树",
+    menuCopyPath: "复制完整路径",
+    menuCopyRelPath: "复制相对路径",
+    copiedToast: (text) => `已复制：${text}`,
+    copyFailed: "复制失败",
   },
   docDrawer: {
     headerLabel: (dir) => `📚 我的笔记 · ${dir || ""}`,
@@ -1217,6 +1226,10 @@ const en: Dict = {
     newMindMapPrompt: (parent) => `Create a mind map under "${parent || "(root)"}". Name (auto-appends .mm.md):`,
     mindBadge: "map",
     uploadAcceptTitle: "Upload PDF / .xmind mind map (auto-converted to .mm.md) / .mm.md; drag onto the tree also works",
+    menuCopyPath: "Copy full path",
+    menuCopyRelPath: "Copy relative path",
+    copiedToast: (text) => `Copied: ${text}`,
+    copyFailed: "Copy failed",
   },
   docDrawer: {
     headerLabel: (dir) => `📚 My Notes · ${dir || ""}`,

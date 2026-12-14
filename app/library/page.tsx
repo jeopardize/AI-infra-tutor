@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   ArrowLeft,
+  Check,
   ChevronRight,
   ChevronsDownUp,
   CloudDownload,
+  Copy,
   FileDown,
   FileText,
   FilePlus,
@@ -14,6 +16,7 @@ import {
   FolderGit2,
   FolderPlus,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Network,
   Palette,
@@ -141,6 +144,8 @@ export default function LibraryPage() {
   // 目录树：全部收起信号（每次 +1 触发所有节点折叠）；右键菜单
   const [collapseTick, setCollapseTick] = useState(0);
   const [menu, setMenu] = useState<{ x: number; y: number; node: DocNode } | null>(null);
+  /** 复制路径后的轻提示（自动消失） */
+  const [copyToast, setCopyToast] = useState<string | null>(null);
   /** 分屏标签跨栏拖拽：两栏 DocPane 的 API */
   const leftApiRef = useRef<DocPaneApi | null>(null);
   const rightApiRef = useRef<DocPaneApi | null>(null);
@@ -407,6 +412,42 @@ export default function LibraryPage() {
   function openDoc(p: string) {
     if (splitOpen && focused === "right") setRightPath(p);
     else setOpenPath(p);
+  }
+
+  /** 复制到剪贴板：HTTP 部署（非安全上下文）没有 navigator.clipboard，回退 execCommand */
+  async function copyToClipboard(text: string): Promise<boolean> {
+    try {
+      if (typeof navigator.clipboard?.writeText === "function" && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      /* 回退 execCommand */
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  /** 右键复制路径（full=true 完整路径，false 仓库相对路径——md 引用同款） */
+  async function copyNodePath(node: DocNode, full: boolean) {
+    const text = full
+      ? `${data?.root?.replace(/\/+$/, "") ?? ""}/${node.path}`.replace("//", "/")
+      : node.path;
+    const ok = await copyToClipboard(text);
+    setCopyToast(ok ? t.library.copiedToast(text) : t.library.copyFailed);
+    setTimeout(() => setCopyToast(null), 2000);
   }
 
   // 内嵌导图的「打开编辑」请求 → 在聚焦分栏打开对应文件
@@ -1320,6 +1361,14 @@ export default function LibraryPage() {
         </div>
       )}
 
+      {/* 复制路径提示（反馈：md 引用路径写错很难排查，右键复制后给确认） */}
+      {copyToast && (
+        <div className="fixed bottom-16 right-4 z-[80] flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-900 text-zinc-100 text-xs shadow-lg max-w-[70vw]">
+          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="truncate">{copyToast}</span>
+        </div>
+      )}
+
       {/* 目录树右键菜单 */}
       {menu && (
         <div className="fixed inset-0 z-[70]" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }}>
@@ -1348,6 +1397,29 @@ export default function LibraryPage() {
                 >
                   <Network className="w-3.5 h-3.5 text-amber-600" /> {t.library.menuNewMindMap}
                 </button>
+                <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+              </>
+            )}
+            {menu.node.type === "file" && (
+              <>
+                {/* 复制路径（反馈：md 引用文件时路径容易写错，右键直接复制） */}
+                <button
+                  className="w-full text-left px-3 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                  onClick={() => { setMenu(null); void copyNodePath(menu.node, false); }}
+                >
+                  <Link2 className="w-3.5 h-3.5 text-blue-600" />
+                  <span className="flex-1 truncate">{t.library.menuCopyRelPath}</span>
+                </button>
+                <button
+                  className="w-full text-left px-3 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2"
+                  onClick={() => { setMenu(null); void copyNodePath(menu.node, true); }}
+                >
+                  <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                  <span className="flex-1 truncate">{t.library.menuCopyPath}</span>
+                </button>
+                <div className="px-3 pb-1 text-[10px] text-zinc-400 font-mono truncate" title={menu.node.path}>
+                  {menu.node.path}
+                </div>
                 <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
               </>
             )}

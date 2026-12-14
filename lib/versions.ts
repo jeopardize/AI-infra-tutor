@@ -4,7 +4,7 @@
  * （scripts/update.sh 部署时若检测到 LLM 自动润色的 pending summary，也会自动追加）。
  */
 
-export const APP_VERSION = "1.21.0";
+export const APP_VERSION = "1.21.1";
 
 export interface ChangelogEntry {
   version: string;
@@ -14,6 +14,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.21.1",
+    date: "2026-12-14",
+    items: [
+      "目录树右键复制路径（反馈：md 引用文件时路径容易写错）：文件右键可「复制相对路径」（仓库相对路径，md 引用同款）与「复制完整路径」（绝对路径），菜单内附路径预览可先核对层级",
+      "HTTP 部署环境无 navigator.clipboard，自动回退 execCommand 复制；复制后右下角轻提示确认",
+    ],
+  },
   {
     version: "1.21.0",
     date: "2026-12-12",
