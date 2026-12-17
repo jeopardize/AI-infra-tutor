@@ -24,9 +24,11 @@ interface ParsedItem {
 interface Props {
   defaultCategory: string;
   onSaved: () => void;
+  /** 多仓库：目标笔记仓库 id */
+  repo?: string | null;
 }
 
-export function BatchQuestionForm({ defaultCategory, onSaved }: Props) {
+export function BatchQuestionForm({ defaultCategory, onSaved, repo }: Props) {
   const t = useT();
   const [raw, setRaw] = useState("");
   const [parsed, setParsed] = useState<ParsedItem[] | null>(null);
@@ -192,11 +194,14 @@ export function BatchQuestionForm({ defaultCategory, onSaved }: Props) {
     setMsg(null);
     try {
       for (const item of parsed) {
-        await postQuestion({
-          category: item.category,
-          question: item.question,
-          answer: item.answer,
-        });
+        await postQuestion(
+          {
+            category: item.category,
+            question: item.question,
+            answer: item.answer,
+          },
+          repo,
+        );
       }
       setMsg({ ok: true, text: `${t.bank.saveSuccess}（${parsed.length} ${t.common.save}）` });
       setRaw("");

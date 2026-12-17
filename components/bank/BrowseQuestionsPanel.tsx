@@ -20,6 +20,8 @@ interface Props {
   categories: BankCategoryOption[];
   items: BankQuestion[];
   onChange: () => void;
+  /** 多仓库：当前浏览的笔记仓库 id */
+  repo?: string | null;
 }
 
 interface EditableRowProps {
@@ -155,7 +157,7 @@ function QuestionCard({
   );
 }
 
-export function BrowseQuestionsPanel({ refreshKey, categories, items, onChange }: Props) {
+export function BrowseQuestionsPanel({ refreshKey, categories, items, onChange, repo }: Props) {
   const t = useT();
   const [filterPath, setFilterPath] = useState("");
   const [searchText, setSearchText] = useState("");
@@ -201,6 +203,7 @@ export function BrowseQuestionsPanel({ refreshKey, categories, items, onChange }
     try {
       const params = new URLSearchParams({ id: item.id });
       if (item.file) params.set("file", item.file);
+      if (repo) params.set("repo", repo);
       const res = await fetch(`/api/questions?${params}`, { method: "DELETE" });
       if (res.ok) onChange();
       else alert("删除失败");
@@ -228,6 +231,7 @@ export function BrowseQuestionsPanel({ refreshKey, categories, items, onChange }
           prevFile: item.file,
           question: item.question,
           answer: item.answer,
+          repo: repo ?? undefined,
         }),
       });
       if (res.ok) onChange();
@@ -266,7 +270,7 @@ export function BrowseQuestionsPanel({ refreshKey, categories, items, onChange }
       const res = await fetch("/api/questions/reorder", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ file: target.file, orderedIds }),
+        body: JSON.stringify({ file: target.file, orderedIds, repo: repo ?? undefined }),
       });
       if (res.ok) onChange();
       else alert("排序保存失败");
@@ -318,6 +322,7 @@ export function BrowseQuestionsPanel({ refreshKey, categories, items, onChange }
           />
           <NewFolderButton
             parentPath={filterPath !== "data" ? filterPath : ""}
+            repo={repo}
             onCreated={() => onChange()}
           />
         </div>
@@ -392,6 +397,7 @@ export function BrowseQuestionsPanel({ refreshKey, categories, items, onChange }
         <EditQuestionDialog
           item={editing}
           categories={categories}
+          repo={repo}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);

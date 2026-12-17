@@ -53,6 +53,8 @@ export function InterviewDetailDrawer({
           path: fullPath,
           content,
           createParents: true,
+          // 按仓面试：导出到对应笔记仓库
+          repo: session.config.repo ?? undefined,
         }),
       });
       const json = await r.json();

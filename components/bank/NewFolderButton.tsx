@@ -7,9 +7,12 @@ import { FolderPlus, Loader2 } from "lucide-react";
 export function NewFolderButton({
   parentPath,
   onCreated,
+  repo,
 }: {
   parentPath: string;
   onCreated: (path: string) => void;
+  /** 多仓库：目标笔记仓库 id */
+  repo?: string | null;
 }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
@@ -24,7 +27,7 @@ export function NewFolderButton({
       const res = await fetch("/api/docs/mkdir", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: target }),
+        body: JSON.stringify({ path: target, repo: repo ?? undefined }),
       });
       if (res.ok) {
         setName("");

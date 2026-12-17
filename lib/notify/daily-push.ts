@@ -1,15 +1,11 @@
-import { syncPullNotes } from "@/lib/docs/sync";
 import { scanLibrary } from "@/lib/docs/fs";
+import { getLibraryRepo } from "@/lib/docs/repos";
 import { getClient, pickModel } from "@/lib/claude/client";
 import { systemWithCache } from "@/lib/claude/prompts";
 import { sendWecomMarkdown } from "@/lib/notify/wecom";
 import { loadQuestionProgressSafe } from "@/lib/notify/progress";
 import { ALL_TOPICS } from "@/lib/knowledge";
-import {
-  loadQuestionBank,
-  migrateLegacyBankIfNeeded,
-  type BankQuestion,
-} from "@/lib/questions/store";
+import { dailyRepoIds, ensureLegacyMigrated, loadUnionBank } from "@/lib/questions/multi";
 import { ensureDailySet, markDailySetSent, type DailySet } from "@/lib/questions/daily";
 import type { QuestionItem } from "@/lib/storage";
 
@@ -32,21 +28,26 @@ function formatQuestions(qs: QuestionItem[]): string {
 }
 
 /** 遍历笔记库，返回相对路径列表 */
-async function collectNotePaths(): Promise<string[]> {
-  const tree = await scanLibrary();
-  if (!tree?.children) return [];
+/** 遍历笔记仓库（多仓出题范围），返回相对路径列表 */
+async function collectNotePaths(repoIds: string[]): Promise<string[]> {
   const out: string[] = [];
-  const walk = (nodes: NonNullable<typeof tree.children>, prefix: string) => {
-    for (const n of nodes) {
-      const rel = prefix ? `${prefix}/${n.name}` : n.name;
-      if (n.type === "dir") {
-        if (n.children) walk(n.children, rel);
-      } else if (/\.(md|markdown)$/i.test(n.name)) {
-        out.push(rel);
+  for (const id of repoIds) {
+    const repo = await getLibraryRepo(id);
+    if (!repo) continue;
+    const tree = await scanLibrary(repo.root);
+    if (!tree?.children) continue;
+    const walk = (nodes: NonNullable<typeof tree.children>, prefix: string) => {
+      for (const n of nodes) {
+        const rel = prefix ? `${prefix}/${n.name}` : n.name;
+        if (n.type === "dir") {
+          if (n.children) walk(n.children, rel);
+        } else if (/\.(md|markdown)$/i.test(n.name)) {
+          out.push(rel);
+        }
       }
-    }
-  };
-  walk(tree.children, "");
+    };
+    walk(tree.children, "");
+  }
   return out;
 }
 
@@ -78,8 +79,9 @@ function toPlain(q: QuestionItem): QuestionItem {
 async function generateSummary(
   picked: QuestionItem[],
   progress: Record<string, { status?: string; lastReviewedAt?: number }>,
+  repoIds: string[],
 ): Promise<string> {
-  const notePaths = await collectNotePaths();
+  const notePaths = await collectNotePaths(repoIds);
   const stats = masteryStats(picked, progress);
   const statsText = ALL_TOPICS.filter((t) => stats.has(t.id))
     .map((t) => {
@@ -117,20 +119,20 @@ ${statsText || "（暂无掌握度数据）"}
 }
 
 export async function runDailyPush(): Promise<{ ok: boolean; message: string }> {
-  // 1. 拉取笔记最新 + 读取题库（笔记库 question.md 文件，含遗留迁移）
-  await syncPullNotes();
-  await migrateLegacyBankIfNeeded();
-  const { questions } = await loadQuestionBank();
+  // 1. 按「近期学习的仓」配置联合读取题库（未配置 = 全部仓库；与网页每日题目同源）
+  await ensureLegacyMigrated();
+  const { ids } = await dailyRepoIds();
+  const questions = await loadUnionBank(ids);
   if (questions.length === 0) {
     await sendWecomMarkdown("**今日 AI Infra 复习**\n\n题库为空，请先在题库页面添加题目。");
     return { ok: true, message: "题库为空，已发送空题提示" };
   }
 
   const progress = await loadQuestionProgressSafe();
-  const set: DailySet = await ensureDailySet(questions, progress);
+  const set: DailySet = await ensureDailySet(questions, progress, ids);
   const picked = set.questions.map(toPlain);
 
-  const summary = await generateSummary(picked, progress);
+  const summary = await generateSummary(picked, progress, ids);
   await markDailySetSent({ ...set, summary });
 
   // 4. 发送

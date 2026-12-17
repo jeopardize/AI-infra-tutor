@@ -2,17 +2,19 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { resolveSafe, scanLibrary } from "@/lib/docs/fs";
 import { syncPullNotes, syncPushNotes } from "@/lib/docs/sync";
+import { getLibraryRepo, type LibraryRepo } from "@/lib/docs/repos";
 import { loadFromGit } from "@/lib/data/repo-storage";
 import type { DocNode } from "@/lib/docs/fs";
 import type { QuestionItem } from "@/lib/storage";
 
 /**
- * 题库文件存储。
+ * 题库文件存储（多仓库）。
  *
  * 规则：
- * - 分类严格对应笔记库中的文件夹，每个文件夹下的 `question.md` 收纳该分类的题目
+ * - 每个笔记仓库有独立题库：分类 = 该仓库中的文件夹，每个文件夹下的 `question.md` 收纳该分类的题目
  * - 无法匹配到分类文件夹的题目放在 `data/other_question.md`，界面归为「其他」
  * - 网页端修改题目分类时，自动把它从原文件（含 other_question.md）移到目标文件夹的 question.md
+ * - repo 参数：仓库 id（空 = 默认仓库）
  */
 
 export const OTHER_CATEGORY = "其他";
@@ -20,7 +22,20 @@ export const OTHER_DIR = "data";
 export const OTHER_FILE = "data/other_question.md";
 const MIGRATED_MARKER = "data/questions-migrated.json";
 
-export type BankQuestion = QuestionItem & { file: string };
+export type BankQuestion = QuestionItem & {
+  file: string;
+  /** 所属笔记仓库 id（多仓出题/展示用） */
+  repo?: string;
+  /** 所属笔记仓库名（展示用） */
+  repoName?: string;
+};
+
+/** 解析题库所在仓库；未知 id 抛错 */
+async function bankRepo(repoId?: string | null): Promise<LibraryRepo> {
+  const repo = await getLibraryRepo(repoId ?? "");
+  if (!repo) throw new Error(`unknown_repo: ${repoId ?? "(default)"}`);
+  return repo;
+}
 
 // ---------------- question.md 文件格式 ----------------
 //
@@ -62,7 +77,6 @@ function parseBlock(block: string): BankQuestion | null {
     .filter((x) => x.i >= 0)
     .sort((a, b) => a.i - b.i);
 
-  const find = (l: string) => positions.find((p) => p.l === l);
   const nextPos = (label: string) => {
     const idx = positions.findIndex((p) => p.l === label);
     return idx >= 0 && idx + 1 < positions.length ? positions[idx + 1].i : -1;
@@ -140,7 +154,7 @@ function serializeFile(snapshot: FileSnapshot, items: BankQuestion[]): string {
   return out;
 }
 
-// ---------------- 分类（笔记库文件夹） ----------------
+// ---------------- 分类（仓库内文件夹） ----------------
 
 export interface BankCategory {
   path: string;
@@ -161,8 +175,8 @@ function collectDirs(node: DocNode, prefix: string, out: string[]) {
   }
 }
 
-export async function listCategories(): Promise<BankCategory[]> {
-  const tree = await scanLibrary();
+export async function listCategories(root: string): Promise<BankCategory[]> {
+  const tree = await scanLibrary(root);
   const dirs: string[] = [];
   if (tree) collectDirs(tree, "", dirs);
   const cats: BankCategory[] = dirs.map((d) => ({
@@ -174,8 +188,8 @@ export async function listCategories(): Promise<BankCategory[]> {
   return cats;
 }
 
-async function readFileSnapshot(fileRel: string): Promise<FileSnapshot> {
-  const abs = resolveSafe(fileRel);
+async function readFileSnapshot(fileRel: string, root: string): Promise<FileSnapshot> {
+  const abs = resolveSafe(fileRel, root);
   if (!abs) return { preamble: "", items: [] };
   try {
     return parseQuestionFile(await fs.readFile(abs, "utf-8"));
@@ -184,8 +198,13 @@ async function readFileSnapshot(fileRel: string): Promise<FileSnapshot> {
   }
 }
 
-async function writeFileSnapshot(fileRel: string, snapshot: FileSnapshot, items: BankQuestion[]): Promise<void> {
-  const abs = resolveSafe(fileRel);
+async function writeFileSnapshot(
+  fileRel: string,
+  root: string,
+  snapshot: FileSnapshot,
+  items: BankQuestion[],
+): Promise<void> {
+  const abs = resolveSafe(fileRel, root);
   if (!abs) throw new Error(`invalid path: ${fileRel}`);
   await fs.mkdir(path.dirname(abs), { recursive: true });
   await fs.writeFile(abs, serializeFile(snapshot, items), "utf-8");
@@ -193,26 +212,35 @@ async function writeFileSnapshot(fileRel: string, snapshot: FileSnapshot, items:
 
 // ---------------- 读取 ----------------
 
-export async function loadQuestionBank(): Promise<{
+export async function loadQuestionBank(repoId?: string | null): Promise<{
+  repo: { id: string; name: string; root: string };
   categories: BankCategory[];
   questions: BankQuestion[];
 }> {
-  await syncPullNotes();
-  const categories = await listCategories();
+  const repo = await bankRepo(repoId);
+  await syncPullNotes(repo.root);
+  const categories = await listCategories(repo.root);
   const questions: BankQuestion[] = [];
   for (const cat of categories) {
-    const { items } = await readFileSnapshot(cat.file);
+    const { items } = await readFileSnapshot(cat.file, repo.root);
     for (const it of items) {
-      questions.push({ ...it, category: cat.label === OTHER_CATEGORY ? OTHER_CATEGORY : cat.label, file: cat.file });
+      questions.push({
+        ...it,
+        category: cat.label === OTHER_CATEGORY ? OTHER_CATEGORY : cat.label,
+        file: cat.file,
+        repo: repo.id,
+        repoName: repo.name,
+      });
     }
   }
-  return { categories, questions };
+  return { repo: { id: repo.id, name: repo.name, root: repo.root }, categories, questions };
 }
 
 // ---------------- 遗留 JSON 题库迁移 ----------------
 
-export async function migrateLegacyBankIfNeeded(): Promise<void> {
-  const markerAbs = resolveSafe(MIGRATED_MARKER);
+export async function migrateLegacyBankIfNeeded(repoId?: string | null): Promise<void> {
+  const repo = await bankRepo(repoId);
+  const markerAbs = resolveSafe(MIGRATED_MARKER, repo.root);
   if (markerAbs) {
     try {
       await fs.access(markerAbs);
@@ -226,12 +254,12 @@ export async function migrateLegacyBankIfNeeded(): Promise<void> {
     if (markerAbs) {
       await fs.mkdir(path.dirname(markerAbs), { recursive: true });
       await fs.writeFile(markerAbs, JSON.stringify({ at: Date.now(), imported: 0 }), "utf-8");
-      await syncPushNotes("questions: mark legacy bank migration (empty)");
+      await syncPushNotes("questions: mark legacy bank migration (empty)", repo.root);
     }
     return;
   }
 
-  const tree = await scanLibrary();
+  const tree = await scanLibrary(repo.root);
   const dirs: string[] = [];
   if (tree) collectDirs(tree, "", dirs);
 
@@ -243,7 +271,7 @@ export async function migrateLegacyBankIfNeeded(): Promise<void> {
     await upsertQuestion(
       { ...item, category: targetDir ? targetDir.split("/").pop()! : OTHER_CATEGORY },
       targetDir ? `${targetDir}/question.md` : OTHER_FILE,
-      { deferSync: true },
+      { deferSync: true, repo: repo.id },
     );
   }
 
@@ -255,32 +283,38 @@ export async function migrateLegacyBankIfNeeded(): Promise<void> {
       "utf-8",
     );
   }
-  await syncPushNotes(`questions: migrate legacy bank (${legacy.length} items)`);
+  await syncPushNotes(`questions: migrate legacy bank (${legacy.length} items)`, repo.root);
 }
 
 // ---------------- 写入 ----------------
 
-async function removeFromFile(fileRel: string, id: string, deferSync?: boolean): Promise<boolean> {
-  const snap = await readFileSnapshot(fileRel);
+async function removeFromFile(
+  fileRel: string,
+  root: string,
+  id: string,
+  deferSync?: boolean,
+): Promise<boolean> {
+  const snap = await readFileSnapshot(fileRel, root);
   const next = snap.items.filter((q) => q.id !== id);
   if (next.length === snap.items.length) return false;
-  await writeFileSnapshot(fileRel, snap, next);
+  await writeFileSnapshot(fileRel, root, snap, next);
   if (!deferSync) {
-    await syncPushNotes(`questions: remove ${id} from ${fileRel}`);
+    await syncPushNotes(`questions: remove ${id} from ${fileRel}`, root);
   }
   return true;
 }
 
 /**
- * 保存题目。分类取自 category（笔记库文件夹名）；
+ * 保存题目（多仓库）。分类取自 category（仓库内文件夹名）；
  * prevFile 是题目原所在文件（如 data/other_question.md），与新分类文件不同时自动移动。
  */
 export async function upsertQuestion(
   item: QuestionItem,
   prevFile?: string,
-  opts?: { deferSync?: boolean },
+  opts?: { deferSync?: boolean; repo?: string | null },
 ): Promise<{ file: string; id: string }> {
-  if (!opts?.deferSync) await syncPullNotes();
+  const repo = await bankRepo(opts?.repo);
+  if (!opts?.deferSync) await syncPullNotes(repo.root);
   const now = Date.now();
   const saved: BankQuestion = {
     id: item.id || `q-${now}-${Math.random().toString(36).slice(2, 8)}`,
@@ -293,7 +327,7 @@ export async function upsertQuestion(
     file: "",
   };
 
-  const cats = await listCategories();
+  const cats = await listCategories(repo.root);
   const cat =
     saved.category === OTHER_CATEGORY
       ? cats.find((c) => c.path === OTHER_DIR)!
@@ -304,10 +338,10 @@ export async function upsertQuestion(
   const targetFile = cat.file;
 
   if (prevFile && prevFile !== targetFile) {
-    await removeFromFile(prevFile, saved.id, opts?.deferSync);
+    await removeFromFile(prevFile, repo.root, saved.id, opts?.deferSync);
   }
 
-  const snap = await readFileSnapshot(targetFile);
+  const snap = await readFileSnapshot(targetFile, repo.root);
   const idx = snap.items.findIndex((q) => q.id === saved.id);
   if (idx >= 0) {
     saved.createdAt = snap.items[idx].createdAt || saved.createdAt;
@@ -316,19 +350,24 @@ export async function upsertQuestion(
   } else {
     snap.items.unshift(saved);
   }
-  await writeFileSnapshot(targetFile, snap, snap.items);
+  await writeFileSnapshot(targetFile, repo.root, snap, snap.items);
   if (opts?.deferSync) return { file: targetFile, id: saved.id };
-  await syncPushNotes(`questions: upsert ${saved.id} in ${targetFile}`);
+  await syncPushNotes(`questions: upsert ${saved.id} in ${targetFile}`, repo.root);
   return { file: targetFile, id: saved.id };
 }
 
-export async function deleteBankQuestion(id: string, file?: string): Promise<boolean> {
-  if (file) return removeFromFile(file, id);
-  await syncPullNotes();
-  const { questions } = await loadQuestionBank();
+export async function deleteBankQuestion(
+  id: string,
+  file?: string,
+  repoId?: string | null,
+): Promise<boolean> {
+  const repo = await bankRepo(repoId);
+  if (file) return removeFromFile(file, repo.root, id);
+  await syncPullNotes(repo.root);
+  const { questions } = await loadQuestionBank(repo.id);
   const found = questions.find((q) => q.id === id);
   if (!found) return false;
-  return removeFromFile(found.file, id);
+  return removeFromFile(found.file, repo.root, id);
 }
 
 /**
@@ -338,9 +377,11 @@ export async function deleteBankQuestion(id: string, file?: string): Promise<boo
 export async function reorderQuestionFile(
   file: string,
   orderedIds: string[],
+  repoId?: string | null,
 ): Promise<boolean> {
-  await syncPullNotes();
-  const snap = await readFileSnapshot(file);
+  const repo = await bankRepo(repoId);
+  await syncPullNotes(repo.root);
+  const snap = await readFileSnapshot(file, repo.root);
   if (snap.items.length === 0) return false;
   const rank = new Map<string, number>();
   orderedIds.forEach((id, i) => {
@@ -351,7 +392,7 @@ export async function reorderQuestionFile(
   known.sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
   const next = [...known, ...rest];
   if (next.every((q, i) => q.id === snap.items[i].id)) return true;
-  await writeFileSnapshot(file, snap, next);
-  await syncPushNotes(`questions: reorder ${file} (${next.length} items)`);
+  await writeFileSnapshot(file, repo.root, snap, next);
+  await syncPushNotes(`questions: reorder ${file} (${next.length} items)`, repo.root);
   return true;
 }

@@ -11,6 +11,8 @@ import type { BankCategoryOption } from "./EditQuestionDialog";
 interface Props {
   categories: BankCategoryOption[];
   onSaved?: () => void;
+  /** 多仓库：目标笔记仓库 id */
+  repo?: string | null;
 }
 
 /** 单层提取题目标签里显示的目录段（取最后一段） */
@@ -18,7 +20,7 @@ function labelOf(c: BankCategoryOption): string {
   return c.path === "data" ? OTHER_CATEGORY : c.label;
 }
 
-export function AddQuestionsPanel({ categories, onSaved }: Props) {
+export function AddQuestionsPanel({ categories, onSaved, repo }: Props) {
   const t = useT();
   const [mode, setMode] = useState<"single" | "batch">("single");
   // 默认分类：其他（data/other_question.md）
@@ -66,6 +68,7 @@ export function AddQuestionsPanel({ categories, onSaved }: Props) {
           />
           <NewFolderButton
             parentPath={selectedPath !== "data" ? selectedPath : ""}
+            repo={repo}
             onCreated={(p) => {
               setSelectedPath(p);
               onSaved?.();
@@ -78,9 +81,9 @@ export function AddQuestionsPanel({ categories, onSaved }: Props) {
 
         <div className="min-w-0">
           {mode === "single" ? (
-            <SingleQuestionForm category={resolvedCategory} onSaved={() => onSaved?.()} />
+            <SingleQuestionForm category={resolvedCategory} repo={repo} onSaved={() => onSaved?.()} />
           ) : (
-            <BatchQuestionForm defaultCategory={resolvedCategory} onSaved={() => onSaved?.()} />
+            <BatchQuestionForm defaultCategory={resolvedCategory} repo={repo} onSaved={() => onSaved?.()} />
           )}
         </div>
       </div>

@@ -19,6 +19,8 @@ export interface QuizHistoryEntry {
   topicId?: string;
   questionId?: string;
   category?: string;
+  /** 多仓库：题目所属笔记仓库 id（旧数据无 = 默认仓） */
+  repo?: string;
   question: string;
   answer: string;
   evaluation?: {

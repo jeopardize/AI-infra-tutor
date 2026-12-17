@@ -4,7 +4,7 @@
  * （scripts/update.sh 部署时若检测到 LLM 自动润色的 pending summary，也会自动追加）。
  */
 
-export const APP_VERSION = "1.21.1";
+export const APP_VERSION = "1.22.0";
 
 export interface ChangelogEntry {
   version: string;
@@ -14,6 +14,18 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: "1.22.0",
+    date: "2026-12-17",
+    items: [
+      "多学习方向（多笔记仓）全面接入：每日题目、查漏补缺、题库、模拟面试全部支持按仓库独立运行，每个仓的分类/题目/历史互不干扰",
+      "每日题目：「近期学习的仓」可配置（总览页顶部 chips），按所选仓联合出题，不选=全部仓；题目卡片带仓徽标；保存我的答案回写对应仓；企业微信每日推送同源",
+      "题库页：顶部仓库选择器，浏览/添加/编辑/删除/拖拽排序/新建分类全部作用于所选仓的 question.md",
+      "查漏补缺：题库抽题支持切换仓库，答题历史与收藏条目带仓归属",
+      "模拟面试按仓面试：「面试内容」可选内置 AI Infra 方向或任一笔记仓，选仓后侧重方向=该仓题库分类（不勾=全部），AI 面试官围绕该仓题库提问；记录、scorecard 与导出 md 均带仓归属",
+      "模拟面试语音输入：麦克风按钮实时转写填入输入框（中/英随界面语言），连续收音自动续听；HTTP 环境给出明确降级提示（需 HTTPS 或 localhost）",
+    ],
+  },
   {
     version: "1.21.1",
     date: "2026-12-14",

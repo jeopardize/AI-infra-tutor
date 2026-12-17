@@ -7,6 +7,8 @@ import { Loader2, Sparkles } from "lucide-react";
 interface Props {
   category: string;
   onSaved: () => void;
+  /** 多仓库：目标笔记仓库 id */
+  repo?: string | null;
 }
 
 function Field({
@@ -38,11 +40,14 @@ function Field({
   );
 }
 
-export async function postQuestion(item: {
-  category: string;
-  question: { zh: string; en: string };
-  answer: { zh: string; en: string };
-}): Promise<void> {
+export async function postQuestion(
+  item: {
+    category: string;
+    question: { zh: string; en: string };
+    answer: { zh: string; en: string };
+  },
+  repo?: string | null,
+): Promise<void> {
   const res = await fetch("/api/questions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -50,6 +55,7 @@ export async function postQuestion(item: {
       category: item.category,
       question: item.question,
       answer: item.answer,
+      repo: repo ?? undefined,
     }),
   });
   if (!res.ok) {
@@ -58,7 +64,7 @@ export async function postQuestion(item: {
   }
 }
 
-export function SingleQuestionForm({ category, onSaved }: Props) {
+export function SingleQuestionForm({ category, onSaved, repo }: Props) {
   const t = useT();
   const [qZh, setQZh] = useState("");
   const [qEn, setQEn] = useState("");
@@ -105,11 +111,14 @@ export function SingleQuestionForm({ category, onSaved }: Props) {
     setSaving(true);
     setMsg(null);
     try {
-      await postQuestion({
-        category,
-        question: { zh: qZh, en: qEn },
-        answer: { zh: aZh, en: aEn },
-      });
+      await postQuestion(
+        {
+          category,
+          question: { zh: qZh, en: qEn },
+          answer: { zh: aZh, en: aEn },
+        },
+        repo,
+      );
       setMsg({ ok: true, text: `${t.bank.saveSuccess}（已写入 ${category === "其他" ? "data/other_question.md" : `${category}/question.md`}）` });
       setQZh(""); setQEn(""); setAZh(""); setAEn("");
       onSaved();

@@ -9,7 +9,7 @@ export const maxDuration = 180;
 
 interface ScorecardBody {
   messages: Array<{ role: "user" | "assistant"; content: string }>;
-  config: { level: string; focus: string[]; durationMin: number };
+  config: { level: string; focus: string[]; durationMin: number; repoName?: string };
   language?: PromptLang;
 }
 

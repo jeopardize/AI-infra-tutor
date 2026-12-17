@@ -26,6 +26,8 @@ export interface QuizHistoryItem {
   questionId?: string;
   category?: string;
   source?: "checkpoint" | "bank";
+  /** 多仓库：题目所属笔记仓库 id */
+  repo?: string;
   question: string;
   answer: string;
   evaluation: QuizEvaluation;
@@ -35,7 +37,14 @@ export interface QuizHistoryItem {
 export interface InterviewSession {
   id: string;
   at: number;
-  config: { level: string; focus: string[]; durationMin: number };
+  config: {
+    level: string;
+    focus: string[];
+    durationMin: number;
+    /** 按仓面试：笔记仓库 id（无 = 内置知识方向） */
+    repo?: string;
+    repoName?: string;
+  };
   messages: Array<{ role: "user" | "assistant"; content: string }>;
   scorecard?: Scorecard;
 }
@@ -202,11 +211,12 @@ export function addFavorite(
   questionId: string,
   label?: string,
   score?: number,
+  repo?: string,
 ): Promise<boolean> {
   return fetch("/api/favorites", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ questionId, label, score }),
+    body: JSON.stringify({ questionId, label, score, repo }),
   }).then(
     (r) => r.ok,
     () => false,

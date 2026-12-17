@@ -1,4 +1,5 @@
 import { reorderQuestionFile } from "@/lib/questions/store";
+import { repoFromRequest } from "@/lib/docs/repos";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -6,6 +7,7 @@ export const maxDuration = 60;
 interface ReorderBody {
   file?: string;
   orderedIds?: string[];
+  repo?: string | null;
 }
 
 export async function POST(req: Request) {
@@ -18,8 +20,10 @@ export async function POST(req: Request) {
   if (!body.file || !Array.isArray(body.orderedIds)) {
     return Response.json({ error: "file and orderedIds required" }, { status: 400 });
   }
+  const repo = await repoFromRequest(req, body.repo);
+  if (!repo) return Response.json({ error: "unknown_repo" }, { status: 404 });
   try {
-    const ok = await reorderQuestionFile(body.file, body.orderedIds);
+    const ok = await reorderQuestionFile(body.file, body.orderedIds, repo.id);
     return Response.json({ ok });
   } catch (err) {
     console.error("[api/questions/reorder] POST failed:", err);

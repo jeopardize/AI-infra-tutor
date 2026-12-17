@@ -18,6 +18,7 @@ import type { QuizEvaluation } from "@/app/api/quiz/evaluate/route";
 import {
   CalendarDays,
   CheckCircle2,
+  FolderGit2,
   Loader2,
   ListChecks,
   Send,
@@ -25,15 +26,28 @@ import {
   X,
 } from "lucide-react";
 
-type DailyQuestion = QuestionItem & { file?: string };
+type DailyQuestion = QuestionItem & {
+  file?: string;
+  /** 所属笔记仓库（多仓出题） */
+  repo?: string;
+  repoName?: string;
+};
 
 interface DailySet {
   date: string;
+  /** 出题仓库集合（用户配置「近期学习的仓」；空=全部） */
+  repos?: string[];
   questions: DailyQuestion[];
   summary?: string;
   sentAt?: number;
   error?: string;
   emptyReason?: string;
+}
+
+/** 「近期学习的仓」选择项 */
+interface DailyRepoOption {
+  id: string;
+  name: string;
 }
 
 /** 单道题的作答状态 */
@@ -101,6 +115,10 @@ export default function HomePage() {
   const [openIds, setOpenIds] = useState<string[]>([]);
   const [favorites, setFavorites] = useState<Set<string>>(new Set());
   const [restored, setRestored] = useState(false);
+  // 近期学习的仓（每日题目出题范围）
+  const [repoOptions, setRepoOptions] = useState<DailyRepoOption[]>([]);
+  const [dailyRepos, setDailyRepos] = useState<string[]>([]);
+  const [repoSaving, setRepoSaving] = useState(false);
 
   // 恢复：优先模块级记忆（同一次会话内切页），否则用 localStorage（冷启动/刷新）
   useEffect(() => {
@@ -146,26 +164,63 @@ export default function HomePage() {
     setOpenIds(next);
   }, []);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch("/api/daily");
-        const data = (await res.json()) as DailySet;
-        setDaily(data);
-        if (data.error) setLoadError(data.error);
-        const ids = new Set((data.questions ?? []).map((q) => q.id));
-        // 清掉不属于今日的旧状态
-        commitStates((prev) =>
-          Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))),
-        );
-        commitOpenIds((prev) => prev.filter((id) => ids.has(id)));
-      } catch (e) {
-        setLoadError((e as Error).message);
-      } finally {
-        setLoading(false);
-      }
-    })();
+  /** 拉取今日每日题目（仓配置变化后重新调用） */
+  const loadDaily = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/daily");
+      const data = (await res.json()) as DailySet;
+      setDaily(data);
+      if (data.error) setLoadError(data.error);
+      else setLoadError("");
+      const ids = new Set((data.questions ?? []).map((q) => q.id));
+      // 清掉不属于今日的旧状态
+      commitStates((prev) =>
+        Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))),
+      );
+      commitOpenIds((prev) => prev.filter((id) => ids.has(id)));
+    } catch (e) {
+      setLoadError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
   }, [commitStates, commitOpenIds]);
+
+  useEffect(() => {
+    void loadDaily();
+  }, [loadDaily]);
+
+  // 「近期学习的仓」：加载配置；切换后保存并重新出题
+  useEffect(() => {
+    fetch("/api/daily/config")
+      .then((r) => r.json())
+      .then((d: { repos?: string[]; all?: DailyRepoOption[] }) => {
+        setRepoOptions(d.all ?? []);
+        setDailyRepos(d.repos ?? []);
+      })
+      .catch(() => {});
+  }, []);
+
+  async function toggleDailyRepo(id: string) {
+    if (repoSaving) return;
+    const prev = dailyRepos;
+    const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+    setDailyRepos(next); // 乐观更新
+    setRepoSaving(true);
+    try {
+      const r = await fetch("/api/daily/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repos: next }),
+      });
+      if (!r.ok) throw new Error(r.statusText);
+      await loadDaily(); // 出题范围变化 → 重新挑选今日题目
+    } catch {
+      setDailyRepos(prev); // 失败回滚
+    } finally {
+      setRepoSaving(false);
+    }
+  }
 
   function toggleOpen(id: string) {
     commitOpenIds((prev) =>
@@ -225,6 +280,7 @@ export default function HomePage() {
             topicId: q.topicId,
             category: q.category,
             source: "bank",
+            repo: q.repo ?? "default",
             question: q.question.zh || q.question.en,
             answer: a,
             evaluation: ev,
@@ -268,6 +324,7 @@ export default function HomePage() {
             answer: { zh: text, en: q.answer.en },
             createdAt: q.createdAt,
             prevFile: q.file,
+            repo: q.repo ?? "default",
           }),
         });
         if (!res.ok)
@@ -308,9 +365,8 @@ export default function HomePage() {
   );
 
   const toggleFavorite = useCallback(
-    (id: string, label: string) => {
+    (id: string, label: string, repo?: string) => {
       const isFav = favorites.has(id);
-      const updater = isFav ? removeFavorite : addFavorite;
       // 乐观更新
       setFavorites((prev) => {
         const next = new Set(prev);
@@ -318,7 +374,10 @@ export default function HomePage() {
         else next.add(id);
         return next;
       });
-      updater(id, label).then((ok) => {
+      const task = isFav
+        ? removeFavorite(id)
+        : addFavorite(id, label, undefined, repo);
+      task.then((ok) => {
         if (!ok) {
           setFavorites((prev) => {
             const next = new Set(prev);
@@ -347,6 +406,37 @@ export default function HomePage() {
         <p className="text-sm text-zinc-500 dark:text-zinc-400">
           与每天早上企业微信推送的题目同步。点击题目展开答题卡片，提交后自动对比标准答案；AI 批改在后台进行，切页不丢结果。
         </p>
+        {/* 近期学习的仓：每日题目的出题范围 */}
+        {repoOptions.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-zinc-500 flex items-center gap-1 shrink-0">
+              <FolderGit2 className="w-3.5 h-3.5 text-amber-500" />
+              近期学习的仓
+            </span>
+            {repoOptions.map((r) => {
+              const on = dailyRepos.includes(r.id);
+              return (
+                <button
+                  key={r.id}
+                  onClick={() => void toggleDailyRepo(r.id)}
+                  disabled={repoSaving}
+                  title={r.id}
+                  className={
+                    "px-2.5 py-1 text-xs rounded-full border transition flex items-center gap-1 disabled:opacity-50 " +
+                    (on
+                      ? "bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-700 text-amber-700 dark:text-amber-300"
+                      : "border-zinc-300 dark:border-zinc-700 text-zinc-500 hover:border-amber-300 hover:text-amber-600")
+                  }
+                >
+                  {r.name}
+                </button>
+              );
+            })}
+            <span className="text-[10px] text-zinc-400">
+              {dailyRepos.length === 0 ? "未选择 = 全部仓库联合出题" : `已选 ${dailyRepos.length} 个仓`}
+            </span>
+          </div>
+        )}
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6 items-start">
@@ -387,7 +477,7 @@ export default function HomePage() {
                     state={states[q.id] ?? emptyState()}
                     favorited={favorites.has(q.id)}
                     onToggleFavorite={() =>
-                      toggleFavorite(q.id, (q.question.zh || q.question.en).slice(0, 60))
+                      toggleFavorite(q.id, (q.question.zh || q.question.en).slice(0, 60), q.repo)
                     }
                   />
                   {openIds.includes(q.id) && (
@@ -491,6 +581,14 @@ function QuestionCard({
         >
           {q.category}
         </span>
+        {q.repoName && (
+          <span
+            className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 shrink-0"
+            title={`笔记仓库：${q.repoName}`}
+          >
+            {q.repoName}
+          </span>
+        )}
         {p?.status === "mastered" && "✅"}
         {p?.status === "learning" && "🟡"}
         {p?.status === "gap" && "🔴"}

@@ -31,7 +31,10 @@ import {
   CheckCircle2,
   Eye,
   FolderCog,
+  FolderGit2,
   Loader2,
+  Mic,
+  MicOff,
   PlayCircle,
   Send,
   Square,
@@ -60,6 +63,21 @@ export default function InterviewPage() {
   const [focus, setFocus] = useState<Category[]>(["inference"]);
   const [duration, setDuration] = useState(30);
 
+  // ---------- 按仓面试：面试哪个笔记仓库的内容 ----------
+  const [repos, setRepos] = useState<{ id: string; name: string; exists: boolean }[]>([]);
+  /** "" = 内置 AI Infra 知识方向；否则为笔记仓库 id */
+  const [interviewRepo, setInterviewRepo] = useState("");
+  /** 所选仓库的题库分类（作为「侧重方向」选项；空选择 = 全部分类） */
+  const [repoCats, setRepoCats] = useState<string[]>([]);
+  const [repoCatsLoading, setRepoCatsLoading] = useState(false);
+  const [focusRepo, setFocusRepo] = useState<string[]>([]);
+
+  // ---------- 语音输入（SpeechRecognition） ----------
+  const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const recognitionRef = useRef<{ start: () => void; stop: () => void } | null>(null);
+  const listeningRef = useRef(false);
+
   // 当前选中级别的本地化 label（每次渲染读取最新语言）
   const level = t.interview.levels[levelKey];
 
@@ -79,6 +97,145 @@ export default function InterviewPage() {
   );
   const [openExportedPath, setOpenExportedPath] = useState<string | null>(null);
   useEffect(() => setSettings(loadSettings()), []);
+
+  // 笔记仓库列表（按仓面试选择用）
+  useEffect(() => {
+    fetch("/api/docs/repos")
+      .then((r) => r.json())
+      .then((d: { repos?: { id: string; name: string; exists: boolean }[] }) =>
+        setRepos(d.repos ?? []),
+      )
+      .catch(() => setRepos([]));
+  }, []);
+
+  // 切换面试仓 → 拉取该仓题库分类（面试侧重方向选项）
+  useEffect(() => {
+    if (!interviewRepo) {
+      setRepoCats([]);
+      setFocusRepo([]);
+      return;
+    }
+    setRepoCatsLoading(true);
+    fetch(`/api/questions?repo=${encodeURIComponent(interviewRepo)}`)
+      .then((r) => r.json())
+      .then((d: { categories?: { path: string; label: string }[] }) => {
+        setRepoCats(
+          (d.categories ?? [])
+            .map((c) => c.label)
+            .filter((l) => l !== "其他"),
+        );
+      })
+      .catch(() => setRepoCats([]))
+      .finally(() => setRepoCatsLoading(false));
+  }, [interviewRepo]);
+
+  const repoName = repos.find((r) => r.id === interviewRepo)?.name ?? interviewRepo;
+  /** 发送给 AI 的侧重方向标签（内置方向 = 分类文案；按仓 = 仓内分类名） */
+  const focusLabels = interviewRepo ? focusRepo : focus.map((c) => t.categories[c].label);
+
+  /** 语音输入开关：说话内容追加到输入框 */
+  function toggleVoice() {
+    if (listening) {
+      listeningRef.current = false;
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        /* ignore */
+      }
+      setListening(false);
+      return;
+    }
+    const SR = (window as unknown as {
+      SpeechRecognition?: new () => Record<string, unknown>;
+      webkitSpeechRecognition?: new () => Record<string, unknown>;
+    }).SpeechRecognition ?? (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
+    if (typeof SR !== "function") {
+      setVoiceError(t.interview.voiceUnsupported);
+      return;
+    }
+    if (!window.isSecureContext && window.location.hostname !== "localhost") {
+      setVoiceError(t.interview.voiceInsecure);
+      return;
+    }
+    try {
+      interface SRInstance {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        start: () => void;
+        stop: () => void;
+        onresult: ((e: {
+          resultIndex: number;
+          results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+        }) => void) | null;
+        onerror: ((e: { error: string }) => void) | null;
+        onend: (() => void) | null;
+      }
+      const rec = new (SR as new () => SRInstance)();
+      recognitionRef.current = rec;
+      rec.lang = lang === "en" ? "en-US" : "zh-CN";
+      rec.continuous = true;
+      rec.interimResults = true;
+      let base = input;
+      rec.onresult = (e) => {
+        let fin = "";
+        let interim = "";
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const r = e.results[i];
+          if (r.isFinal) fin += r[0].transcript;
+          else interim += r[0].transcript;
+        }
+        const join = (b: string, add: string) =>
+          b + (b && !b.endsWith(" ") && !b.endsWith("\n") ? " " : "") + add;
+        if (fin) {
+          base = join(base, fin);
+          setInput(base);
+        } else if (interim) {
+          setInput(join(base, interim));
+        }
+      };
+      rec.onerror = (e) => {
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+          setVoiceError(t.interview.voiceMicDenied);
+          listeningRef.current = false;
+          setListening(false);
+        } else if (e.error !== "aborted" && e.error !== "no-speech") {
+          setVoiceError(String(e.error));
+        }
+      };
+      rec.onend = () => {
+        // continuous 模式下部分浏览器一停顿就结束：仍在收音则自动续听
+        if (listeningRef.current && recognitionRef.current === rec) {
+          try {
+            rec.start();
+          } catch {
+            setListening(false);
+          }
+        } else {
+          setListening(false);
+        }
+      };
+      rec.start();
+      listeningRef.current = true;
+      setListening(true);
+      setVoiceError(null);
+    } catch {
+      setVoiceError(t.interview.voiceUnsupported);
+    }
+  }
+
+  /** 卸载（切页/重置视图）时停止语音识别 */
+  useEffect(() => {
+    return () => {
+      // 卸载（切页/重置视图）时停止语音识别
+      listeningRef.current = false;
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
 
   function updateSettings(next: AppSettings) {
     setSettings(next);
@@ -103,20 +260,26 @@ export default function InterviewPage() {
   }
 
   async function startInterview() {
-    if (focus.length === 0) return;
+    if (!interviewRepo && focus.length === 0) return;
+    if (interviewRepo && repoCatsLoading) return;
     const id = `iv-${Date.now()}`;
     setSessionId(id);
     setStage("interviewing");
     setMessages([]);
     setScorecard(null);
     // 让 AI 先开口
-    await sendInternal([], t.interview.confirmStartFirstMsg, { level, focus, duration });
+    await sendInternal([], t.interview.confirmStartFirstMsg, {
+      level,
+      focus: focusLabels,
+      duration,
+      repo: interviewRepo || undefined,
+    });
   }
 
   async function sendInternal(
     base: ChatMessage[],
     userText: string,
-    cfg: { level: string; focus: Category[]; duration: number },
+    cfg: { level: string; focus: string[]; duration: number; repo?: string },
   ) {
     const next = [...base, { role: "user" as const, content: userText }];
     setMessages(next);
@@ -131,8 +294,9 @@ export default function InterviewPage() {
           language: lang,
           interview: {
             level: cfg.level,
-            focus: cfg.focus.map((c) => t.categories[c].label),
+            focus: cfg.focus,
             durationMin: cfg.duration,
+            repo: cfg.repo ?? null,
           },
         }),
       });
@@ -164,7 +328,12 @@ export default function InterviewPage() {
     const text = input.trim();
     if (!text || loading) return;
     setInput("");
-    await sendInternal(messages, text, { level, focus, duration });
+    await sendInternal(messages, text, {
+      level,
+      focus: focusLabels,
+      duration,
+      repo: interviewRepo || undefined,
+    });
   }
 
   async function finishAndScore() {
@@ -178,8 +347,9 @@ export default function InterviewPage() {
           language: lang,
           config: {
             level,
-            focus: focus.map((c) => t.categories[c].label),
+            focus: focusLabels,
             durationMin: duration,
+            repoName: interviewRepo ? repoName : undefined,
           },
         }),
       });
@@ -190,8 +360,10 @@ export default function InterviewPage() {
         at: Date.now(),
         config: {
           level,
-          focus: focus.map((c) => t.categories[c].label),
+          focus: focusLabels,
           durationMin: duration,
+          repo: interviewRepo || undefined,
+          repoName: interviewRepo ? repoName : undefined,
         },
         messages,
         scorecard: data,
@@ -223,6 +395,28 @@ export default function InterviewPage() {
         </p>
 
         <div className="space-y-6 border border-zinc-200 dark:border-zinc-800 rounded-lg bg-white dark:bg-zinc-900 p-5">
+          {/* 面试内容：内置方向 / 笔记仓库 */}
+          <div>
+            <label className="text-sm font-semibold mb-2 block flex items-center gap-1.5">
+              <FolderGit2 className="w-4 h-4 text-amber-500" />
+              {t.interview.repoLabel}
+            </label>
+            <select
+              value={interviewRepo}
+              onChange={(e) => setInterviewRepo(e.target.value)}
+              className="px-3 py-2 text-sm rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 max-w-full"
+            >
+              <option value="">{t.interview.repoBuiltin}</option>
+              {repos.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                  {r.exists ? "" : t.interview.repoMissing}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-zinc-400 mt-1.5 leading-5">{t.interview.repoHint}</p>
+          </div>
+
           <div>
             <label className="text-sm font-semibold mb-2 block">{t.interview.level}</label>
             <div className="flex flex-wrap gap-2">
@@ -245,26 +439,63 @@ export default function InterviewPage() {
 
           <div>
             <label className="text-sm font-semibold mb-2 block">{t.interview.focus}</label>
-            <div className="flex flex-wrap gap-2">
-              {ALL_CATS.map((c) => {
-                const m = CATEGORY_META[c];
-                const on = focus.includes(c);
-                return (
-                  <button
-                    key={c}
-                    onClick={() => toggleFocus(c)}
-                    className={
-                      "px-3 py-1.5 text-sm rounded-md border flex items-center gap-1 " +
-                      (on
-                        ? "bg-blue-600 text-white border-blue-600"
-                        : "border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800")
-                    }
-                  >
-                    <span>{m.emoji}</span> {t.categories[c].label}
-                  </button>
-                );
-              })}
-            </div>
+            {interviewRepo ? (
+              repoCatsLoading ? (
+                <div className="text-xs text-zinc-400 flex items-center gap-1.5 py-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t.interview.repoCatsLoading}
+                </div>
+              ) : repoCats.length === 0 ? (
+                <p className="text-xs text-zinc-400 italic py-1">{t.interview.repoNoCats}</p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    {repoCats.map((cat) => {
+                      const on = focusRepo.includes(cat);
+                      return (
+                        <button
+                          key={cat}
+                          onClick={() =>
+                            setFocusRepo((prev) =>
+                              on ? prev.filter((x) => x !== cat) : [...prev, cat],
+                            )
+                          }
+                          className={
+                            "px-3 py-1.5 text-sm rounded-md border " +
+                            (on
+                              ? "bg-blue-600 text-white border-blue-600"
+                              : "border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800")
+                          }
+                        >
+                          {cat}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1.5">{t.interview.repoFocusHint}</p>
+                </>
+              )
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {ALL_CATS.map((c) => {
+                  const m = CATEGORY_META[c];
+                  const on = focus.includes(c);
+                  return (
+                    <button
+                      key={c}
+                      onClick={() => toggleFocus(c)}
+                      className={
+                        "px-3 py-1.5 text-sm rounded-md border flex items-center gap-1 " +
+                        (on
+                          ? "bg-blue-600 text-white border-blue-600"
+                          : "border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800")
+                      }
+                    >
+                      <span>{m.emoji}</span> {t.categories[c].label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div>
@@ -289,7 +520,7 @@ export default function InterviewPage() {
 
           <button
             onClick={startInterview}
-            disabled={focus.length === 0}
+            disabled={interviewRepo ? repoCatsLoading : focus.length === 0}
             className="w-full py-2.5 rounded-md bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-40 flex items-center justify-center gap-2"
           >
             <PlayCircle className="w-5 h-5" /> {t.interview.start}
@@ -329,7 +560,12 @@ export default function InterviewPage() {
     return (
       <ScorecardView
         scorecard={scorecard}
-        config={{ level, focus, duration }}
+        config={{
+          level,
+          focus: focusLabels,
+          duration,
+          repoName: interviewRepo ? repoName : undefined,
+        }}
         onRestart={reset}
       />
     );
@@ -342,9 +578,11 @@ export default function InterviewPage() {
       style={{ paddingRight: "var(--drawer-w, 0px)" }}
     >
       <div className="flex items-center justify-between mb-3">
-        <div className="text-sm text-zinc-500">
-          {level} · {focus.map((c) => t.categories[c].label).join("/")} ·{" "}
-          {t.interview.durationMin(duration)}
+        <div className="text-sm text-zinc-500 truncate">
+          {interviewRepo && (
+            <span className="text-amber-600 dark:text-amber-400 font-medium">{repoName} · </span>
+          )}
+          {level} · {focusLabels.join("/")} · {t.interview.durationMin(duration)}
         </div>
         <button
           onClick={finishAndScore}
@@ -400,6 +638,16 @@ export default function InterviewPage() {
         )}
       </div>
 
+      {/* 输入区：语音输入 + 发送 */}
+      {listening && (
+        <div className="mt-2 flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400">
+          <Mic className="w-3.5 h-3.5 animate-pulse" />
+          {t.interview.voiceListening}
+        </div>
+      )}
+      {!listening && voiceError && (
+        <div className="mt-2 text-xs text-rose-500">{voiceError}</div>
+      )}
       <div className="mt-3 flex gap-2">
         <textarea
           value={input}
@@ -414,6 +662,18 @@ export default function InterviewPage() {
           placeholder={t.interview.sendShortcutHint}
           className="flex-1 p-3 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm outline-none focus:border-blue-500 resize-none"
         />
+        <button
+          onClick={toggleVoice}
+          title={listening ? t.interview.voiceStop : t.interview.voiceStart}
+          className={
+            "self-end p-2.5 rounded-md border flex items-center " +
+            (listening
+              ? "bg-rose-600 text-white border-rose-600"
+              : "border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800")
+          }
+        >
+          {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+        </button>
         <button
           onClick={send}
           disabled={loading || !input.trim()}
@@ -437,7 +697,7 @@ function ScorecardView({
   onRestart,
 }: {
   scorecard: Scorecard;
-  config: { level: string; focus: Category[]; duration: number };
+  config: { level: string; focus: string[]; duration: number; repoName?: string };
   onRestart: () => void;
 }) {
   const { lang, t } = useLang();
@@ -469,7 +729,7 @@ function ScorecardView({
       </div>
 
       <div className="text-xs text-zinc-500">
-        {config.level} · {config.focus.map((c) => t.categories[c].label).join("/")} ·{" "}
+        {config.repoName ? `${config.repoName} · ` : ""}{config.level} · {config.focus.join("/")} ·{" "}
         {t.interview.durationMin(config.duration)}
       </div>
 
@@ -838,6 +1098,9 @@ function HistoryRow({
     <div className="border border-zinc-200 dark:border-zinc-800 rounded-md p-3 bg-white dark:bg-zinc-900 flex items-center justify-between gap-3">
       <button onClick={onOpen} className="flex-1 min-w-0 text-left">
         <div className="text-sm font-medium truncate">
+          {session.config.repoName && (
+            <span className="text-amber-600 dark:text-amber-400">{session.config.repoName} · </span>
+          )}
           {session.config.level} · {session.config.focus.join("/")} ·{" "}
           {t.interview.durationMin(session.config.durationMin)}
         </div>

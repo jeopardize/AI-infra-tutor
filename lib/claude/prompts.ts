@@ -126,8 +126,15 @@ export function interviewSystem(opts: {
   focus: string[];
   durationMin: number;
   lang?: PromptLang;
+  /** 按仓面试：该仓题库抽样上下文（无 = 内置 AI Infra 知识方向） */
+  repoBank?: { repoName: string; block: string };
 }): string {
   const lang = opts.lang ?? "zh";
+  const repoBlock = opts.repoBank
+    ? lang === "en"
+      ? `\n\nInterview scope: the candidate picked the notes repository "${opts.repoBank.repoName}". Sample questions from its bank below — ask around these themes, dig deeper based on answers:\n${opts.repoBank.block}\n`
+      : `\n\n面试范围：候选人选择了笔记仓库「${opts.repoBank.repoName}」。以下题库抽样供参考，提问应围绕这些主题展开，并根据回答深挖：\n${opts.repoBank.block}\n`
+    : "";
   const task =
     lang === "en"
       ? `
@@ -142,6 +149,7 @@ Candidate profile:
 - Target level: ${opts.level}
 - Focus areas: ${opts.focus.join(", ")}
 - Planned duration: ${opts.durationMin} minutes
+${repoBlock}
 
 Interview pacing:
 - Open with one broad question
@@ -166,7 +174,7 @@ When the candidate asks for the scorecard at the end, switch to evaluation mode.
 - 目标级别：${opts.level}
 - 侧重方向：${opts.focus.join(", ")}
 - 计划时长：${opts.durationMin} 分钟
-
+${repoBlock}
 面试节奏：
 - 从一个开放问题开始
 - 候选人回答后，做**短反馈**（确认理解 / 指出问题），然后**追问**或转到下一个相关题

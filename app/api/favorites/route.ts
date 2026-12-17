@@ -24,6 +24,8 @@ export interface FavoriteEntry {
   score?: number;
   /** 备注（题目摘要，便于展示） */
   label?: string;
+  /** 多仓库：题目所属笔记仓库 id（旧数据无 = 默认仓） */
+  repo?: string;
 }
 
 export async function GET() {
@@ -56,6 +58,7 @@ export async function POST(req: Request) {
       auto: !!body.auto,
       score: body.score,
       label: body.label,
+      repo: body.repo,
     });
     return Response.json({ ok: true, already: false });
   } catch (err) {

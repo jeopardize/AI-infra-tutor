@@ -7,6 +7,7 @@ import {
   tutorSystemPrompt,
   type PromptLang,
 } from "@/lib/claude/prompts";
+import { loadQuestionBank } from "@/lib/questions/store";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -27,8 +28,38 @@ interface ChatBody {
   checkpointId?: string;
   /** 额外上下文文本（如当前题目） */
   context?: string;
-  /** interview 模式参数 */
-  interview?: { level: string; focus: string[]; durationMin: number };
+  /** interview 模式参数（repo = 按仓面试：注入该仓题库抽样上下文） */
+  interview?: {
+    level: string;
+    focus: string[];
+    durationMin: number;
+    repo?: string | null;
+  };
+}
+
+/** 按仓面试：拉取该仓题库，按侧重方向过滤后抽样成参考上下文块 */
+async function buildRepoBankBlock(
+  repoId: string,
+  focus: string[],
+  lang: PromptLang,
+): Promise<{ repoName: string; block: string } | null> {
+  try {
+    const { repo, questions } = await loadQuestionBank(repoId);
+    if (!questions.length) return null;
+    const focused = focus.length ? questions.filter((q) => focus.includes(q.category)) : questions;
+    const pool = (focused.length ? focused : questions).slice(0, 40);
+    const lines = pool.map(
+      (q, i) =>
+        `${i + 1}. [${q.category}] ${q.question.zh || q.question.en}\n   要点：${(q.answer.zh || q.answer.en).replace(/\s+/g, " ").slice(0, 220)}`,
+    );
+    const header =
+      lang === "en"
+        ? `Bank of repository "${repo.name}" (categories: ${[...new Set(pool.map((q) => q.category))].join(", ")}):`
+        : `仓库「${repo.name}」题库（分类：${[...new Set(pool.map((q) => q.category))].join("、")}）：`;
+    return { repoName: repo.name, block: header + "\n" + lines.join("\n") };
+  } catch {
+    return null;
+  }
 }
 
 export async function POST(req: Request) {
@@ -50,7 +81,10 @@ export async function POST(req: Request) {
     if (!body.interview) {
       return new Response("interview opts required", { status: 400 });
     }
-    systemText = interviewSystem({ ...body.interview, lang });
+    const repoBank = body.interview.repo
+      ? await buildRepoBankBlock(body.interview.repo, body.interview.focus ?? [], lang)
+      : null;
+    systemText = interviewSystem({ ...body.interview, lang, repoBank: repoBank ?? undefined });
   } else {
     const parts: string[] = [tutorSystemPrompt(lang)];
     if (body.topicId) {

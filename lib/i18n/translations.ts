@@ -140,6 +140,9 @@ export interface Dict {
     generateFailed: string;
     netError: string;
     evaluateFailed: string;
+    // 多仓库题库
+    repoLabel: string;
+    pickFromBank: string;
   };
 
   // -------- interview --------
@@ -147,8 +150,7 @@ export interface Dict {
     title: string;
     subtitle: string;
     level: string;
-    focus: string;
-    duration: string;
+    focus: string;    duration: string;
     durationMin: (n: number) => string;
     start: string;
     historyAnalytics: (n: number) => string;
@@ -196,6 +198,21 @@ export interface Dict {
     confirmStartFirstMsg: string;
     levels: { fresh: string; junior: string; mid: string; senior: string };
     saveScorecardFailed: (e: string) => string;
+    // 按仓面试
+    repoLabel: string;
+    repoBuiltin: string;
+    repoMissing: string;
+    repoHint: string;
+    repoCatsLoading: string;
+    repoNoCats: string;
+    repoFocusHint: string;
+    // 语音输入
+    voiceStart: string;
+    voiceStop: string;
+    voiceListening: string;
+    voiceUnsupported: string;
+    voiceInsecure: string;
+    voiceMicDenied: string;
   };
 
   // -------- library --------
@@ -445,6 +462,11 @@ export interface Dict {
     collapse: string;
     copy: string;
     copied: string;
+    // 多仓库题库
+    repoLabel: string;
+    rootHint: (name: string, root: string) => string;
+    loadingRepo: string;
+    loadFailed: (e: string) => string;
   };
 
   // -------- resume --------
@@ -627,6 +649,8 @@ const zh: Dict = {
     generateFailed: "出题失败",
     netError: "网络错误",
     evaluateFailed: "评判失败",
+    repoLabel: "题库仓库",
+    pickFromBank: "从题库选题…",
   },
   interview: {
     title: "模拟面试",
@@ -686,6 +710,19 @@ const zh: Dict = {
       senior: "社招资深（5+ 年）",
     },
     saveScorecardFailed: (e) => `生成 scorecard 失败：${e}`,
+    repoLabel: "面试内容",
+    repoBuiltin: "内置 AI Infra 知识方向",
+    repoMissing: "（目录缺失）",
+    repoHint: "选择「内置方向」按课程知识体系面试；选择笔记仓库则围绕该仓的题库内容提问，可再勾选侧重分类。",
+    repoCatsLoading: "正在读取该仓库的分类…",
+    repoNoCats: "该仓库还没有题库分类（先去题库页给对应仓库添加题目）",
+    repoFocusHint: "不勾选 = 覆盖该仓库全部分类",
+    voiceStart: "语音输入（说话自动填入输入框）",
+    voiceStop: "结束语音输入",
+    voiceListening: "正在聆听…请对着麦克风说话，内容会实时填入输入框",
+    voiceUnsupported: "当前浏览器不支持语音识别（建议 Chrome/Edge/Safari）",
+    voiceInsecure: "语音输入需要 HTTPS 或 localhost 环境（浏览器限制麦克风权限）",
+    voiceMicDenied: "麦克风权限被拒绝，请在浏览器地址栏允许麦克风后重试",
   },
   library: {
     title: "我的笔记库",
@@ -917,6 +954,10 @@ const zh: Dict = {
     collapse: "收起",
     copy: "复制",
     copied: "已复制",
+    repoLabel: "题库仓库",
+    rootHint: (name, root) => `「${name}」题库根目录：${root} —— 分类对应文件夹中的 question.md；「其他」对应 data/other_question.md`,
+    loadingRepo: "正在读取笔记库题库…",
+    loadFailed: (e) => `读取失败：${e}`,
   },
   resume: {
     title: "简历编辑",
@@ -1111,6 +1152,8 @@ const en: Dict = {
     generateFailed: "Question generation failed",
     netError: "Network error",
     evaluateFailed: "Grading failed",
+    repoLabel: "Bank repo",
+    pickFromBank: "Pick from bank…",
   },
   interview: {
     title: "Mock Interview",
@@ -1173,6 +1216,19 @@ const en: Dict = {
       senior: "Senior (5+ yrs)",
     },
     saveScorecardFailed: (e) => `Scorecard generation failed: ${e}`,
+    repoLabel: "Interview scope",
+    repoBuiltin: "Built-in AI Infra curriculum",
+    repoMissing: " (missing dir)",
+    repoHint: "Built-in curriculum interviews the course knowledge; picking a notes repository interviews around that repo's question bank, optionally narrowed to selected categories.",
+    repoCatsLoading: "Loading categories of this repo…",
+    repoNoCats: "This repo has no bank categories yet (add questions on the Bank page first)",
+    repoFocusHint: "Nothing selected = cover all categories of this repo",
+    voiceStart: "Voice input (speech fills the box live)",
+    voiceStop: "Stop voice input",
+    voiceListening: "Listening… speak into your microphone, text fills the input box live",
+    voiceUnsupported: "Speech recognition not supported in this browser (try Chrome/Edge/Safari)",
+    voiceInsecure: "Voice input requires HTTPS or localhost (browser restricts microphone on plain HTTP)",
+    voiceMicDenied: "Microphone permission denied — allow mic access in the browser and retry",
   },
   library: {
     title: "My Notes Library",
@@ -1408,6 +1464,10 @@ const en: Dict = {
     collapse: "Collapse",
     copy: "Copy",
     copied: "Copied",
+    repoLabel: "Bank repo",
+    rootHint: (name, root) => `"${name}" bank root: ${root} — categories map to question.md files in folders; "Other" maps to data/other_question.md`,
+    loadingRepo: "Reading the notes library bank…",
+    loadFailed: (e) => `Load failed: ${e}`,
   },
   resume: {
     title: "Resume Editor",

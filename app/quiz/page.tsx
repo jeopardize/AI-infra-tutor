@@ -30,6 +30,13 @@ import { Loader2, Sparkles, Send, BookOpen, Shuffle, Target } from "lucide-react
 
 type BankQuestion = QuestionItem & { file?: string };
 
+/** 笔记仓库选项（题库多仓库） */
+interface RepoOption {
+  id: string;
+  name: string;
+  exists: boolean;
+}
+
 function QuizInner() {
   const { lang, t } = useLang();
   const search = useSearchParams();
@@ -47,20 +54,32 @@ function QuizInner() {
   const [savedStandard, setSavedStandard] = useState(false);
   const [savingStandard, setSavingStandard] = useState(false);
   const [bankQuestions, setBankQuestions] = useState<BankQuestion[]>([]);
+  // 题库仓库：每个笔记仓库独立题库（checkpoint 出题与仓库无关，保持全局）
+  const [repos, setRepos] = useState<RepoOption[]>([]);
+  const [repoId, setRepoId] = useState("default");
   const submitRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    fetch("/api/docs/repos")
+      .then((r) => r.json())
+      .then((d: { repos?: RepoOption[] }) => setRepos(d.repos ?? []))
+      .catch(() => setRepos([]));
+  }, []);
+
+  useEffect(() => {
     setProgress(loadProgress());
-    // 题库统一从服务端（笔记库 question.md）加载
-    fetch("/api/questions")
+    // 题库统一从服务端（笔记库 question.md）加载；切换仓库时重拉
+    const q = repoId !== "default" ? `?repo=${encodeURIComponent(repoId)}` : "";
+    fetch(`/api/questions${q}`)
       .then((r) => r.json())
       .then((d: { questions: BankQuestion[] }) => {
-        if (Array.isArray(d.questions) && d.questions.length > 0) {
+        if (Array.isArray(d.questions)) {
           setBankQuestions(d.questions);
+          if (d.questions.length === 0) setPickedQuestion(null);
         }
       })
       .catch(() => {});
-  }, []);
+  }, [repoId]);
 
   useEffect(() => {
     if (initialCp) {
@@ -172,6 +191,7 @@ function QuizInner() {
           questionId: pickedQuestion.id,
           category: pickedQuestion.category,
           source: "bank",
+          repo: repoId,
           question,
           answer: plain,
           evaluation: data,
@@ -236,6 +256,7 @@ function QuizInner() {
           answer: { zh: text, en: pickedQuestion.answer.en },
           createdAt: pickedQuestion.createdAt,
           prevFile: pickedQuestion.file,
+          repo: repoId,
         }),
       });
       if (!res.ok) {
@@ -291,24 +312,41 @@ function QuizInner() {
               ))}
             </select>
             {bankQuestions.length > 0 && (
-              <select
-                onChange={(e) => e.target.value && pickBankQuestion(e.target.value)}
-                value=""
-                className="px-3 py-1.5 text-sm rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-              >
-                <option value="">从题库选题…</option>
-                {[...new Set(bankQuestions.map((q) => q.category))].sort().map((cat) => (
-                  <optgroup key={cat} label={cat}>
-                    {bankQuestions
-                      .filter((q) => q.category === cat)
-                      .map((q) => (
-                        <option key={q.id} value={q.id}>
-                          {(q.question.zh || q.question.en).slice(0, 50)}
-                        </option>
-                      ))}
-                  </optgroup>
-                ))}
-              </select>
+              <>
+                {/* 题库仓库：切换后从对应仓库的 question.md 抽题 */}
+                {repos.length > 1 && (
+                  <select
+                    value={repoId}
+                    onChange={(e) => setRepoId(e.target.value)}
+                    title={t.quiz.repoLabel}
+                    className="px-3 py-1.5 text-sm rounded-md border border-amber-400/70 dark:border-amber-700/70 bg-amber-50/50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300"
+                  >
+                    {repos.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  onChange={(e) => e.target.value && pickBankQuestion(e.target.value)}
+                  value=""
+                  className="px-3 py-1.5 text-sm rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900"
+                >
+                  <option value="">{t.quiz.pickFromBank}</option>
+                  {[...new Set(bankQuestions.map((q) => q.category))].sort().map((cat) => (
+                    <optgroup key={cat} label={cat}>
+                      {bankQuestions
+                        .filter((q) => q.category === cat)
+                        .map((q) => (
+                          <option key={q.id} value={q.id}>
+                            {(q.question.zh || q.question.en).slice(0, 50)}
+                          </option>
+                        ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </>
             )}
             {pickedCp && (
               <button

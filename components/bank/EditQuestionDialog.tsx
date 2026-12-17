@@ -16,9 +16,11 @@ interface Props {
   categories: BankCategoryOption[];
   onClose: () => void;
   onSaved: () => void;
+  /** 多仓库：题目所在笔记仓库 id */
+  repo?: string | null;
 }
 
-export function EditQuestionDialog({ item, categories, onClose, onSaved }: Props) {
+export function EditQuestionDialog({ item, categories, onClose, onSaved, repo }: Props) {
   const t = useT();
   const [qZh, setQZh] = useState(item.question.zh);
   const [qEn, setQEn] = useState(item.question.en);
@@ -74,6 +76,7 @@ export function EditQuestionDialog({ item, categories, onClose, onSaved }: Props
           answer: { zh: aZh, en: aEn },
           createdAt: item.createdAt,
           prevFile: "file" in item ? item.file : undefined,
+          repo: repo ?? undefined,
         }),
       });
       if (!res.ok) {
